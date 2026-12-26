@@ -75,7 +75,7 @@
 					<orient>wxVERTICAL</orient>
 					<object class="sizeritem">
 						<object class="wxTextCtrl" name="txtInit">
-							<enabled>0</enabled>
+							<enabled>1</enabled>
 							<style>wxTE_MULTILINE</style>
 						</object>
 						<flag>wxBOTTOM|wxEXPAND</flag>
@@ -129,8 +129,8 @@
 					<object class="sizeritem">
 						<object class="wxCheckBox" name="chkWatchLocalsandArgs">
 							<label>Watch local vaiables and function arguments</label>
-							<enabled>0</enabled>
-							<hidden>1</hidden>
+							<enabled>1</enabled>
+							<hidden>0</hidden>
 							<tooltip>Automatic watches are added for the current local variables and function&apos;s arguments</tooltip>
 						</object>
 						<flag>wxEXPAND</flag>
@@ -196,7 +196,7 @@
 										<item>Intel</item>
 										<item>Custom (specify instruction-set:)</item>
 									</content>
-									<enabled>0</enabled>
+									<enabled>1</enabled>
 								</object>
 								<flag>wxRIGHT|wxALIGN_CENTER_VERTICAL</flag>
 								<border>5</border>

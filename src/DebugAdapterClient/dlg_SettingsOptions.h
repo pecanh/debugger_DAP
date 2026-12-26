@@ -55,7 +55,6 @@ class DebuggerConfiguration : public cbDebuggerConfiguration
         wxString GetDisassemblyFlavorCommand();
         wxString GetInitialCommands();
 
-
     private:
         wxString SearchForDebuggerExecutable(wxString pathParam, const wxString & exeNameParam);
         wxString DetectDebuggerExecutable(const wxString & exeNameParam);

@@ -47,7 +47,7 @@ class Debugger_DAP : public cbDebuggerPlugin
         virtual ~Debugger_DAP();
 
     public:
-        virtual void SetupToolsMenu(wxMenu & menu) {};
+        virtual void SetupToolsMenu(cb_unused wxMenu & menu) {};
         virtual bool ToolMenuEnabled() const
         {
             return false;
@@ -93,7 +93,7 @@ class Debugger_DAP : public cbDebuggerPlugin
         virtual void UpdateBreakpoint(cb::shared_ptr<cbBreakpoint> breakpoint);
         virtual void DeleteBreakpoint(cb::shared_ptr<cbBreakpoint> breakpoint);
         virtual void DeleteAllBreakpoints();
-        virtual void ShiftBreakpoint(int index, int lines_to_shift) {};
+        virtual void ShiftBreakpoint(cb_unused int index, cb_unused int lines_to_shift) {};
         virtual bool ShiftAllFileBreakpoints(const wxString & filename, int startline, int lines);
         virtual void EnableBreakpoint(cb::shared_ptr<cbBreakpoint> breakpoint, bool bEnable);
 
@@ -107,9 +107,11 @@ class Debugger_DAP : public cbDebuggerPlugin
         void UpdateDAPWatches(int updateType);
         virtual cb::shared_ptr<cbWatch> AddWatch(const wxString & symbol, bool update);
         virtual cb::shared_ptr<cbWatch> AddWatch(dbg_DAP::DAPWatch* watch, cb_unused bool update);
+
         /// No calls or interface exists for AddMemoryRange in either cdb/gdb or debuggerMI //(ph 2024/11/02)
         cb::shared_ptr<cbWatch> AddMemoryRange(uint64_t address, uint64_t size, const wxString & symbol, bool update);
-        void AddTooltipWatch(const wxString & symbol, wxRect const & rect);
+        bool AddTooltipWatch(const wxString & symbol, wxRect const & rect);
+
         virtual void DeleteWatch(cb::shared_ptr<cbWatch> watch);
         virtual bool HasWatch(cb::shared_ptr<cbWatch> watch);
         virtual void ShowWatchProperties(cb::shared_ptr<cbWatch> watch);
@@ -131,9 +133,12 @@ class Debugger_DAP : public cbDebuggerPlugin
         virtual bool ShowValueTooltip(int style);
         void EvaluateExpressionWithCallback(const wxString & token, const wxRect & evalRect); //(ph 2024/05/30)
         void EvaluateExpressionCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text,const wxRect& evalRect); //(ph 2024/05/30)
+
         // Memory
-        void GetMemoryWithCallback(const wxString& addrStr, const int count);
-        void GetMemoryCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text);
+        void GetMemoryWithCallbackDeprecated(const wxString& addrStr, const int count);
+        void GetMemoryCallbackDeprecated(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text);
+        void GetMemoryWithCallback(const wxString& tokenStr, const int count);
+
         bool ParseExamineMemoryLine(wxString &resultAddr, std::vector<uint8_t> &resultValues,
                 const wxString &outputLine);
 
@@ -215,7 +220,7 @@ class Debugger_DAP : public cbDebuggerPlugin
         int StartDebugger(cbProject * project, StartType startType);
         bool SaveStateToFile(cbProject * prj);
         bool LoadStateFromFile(cbProject * prj);
-        void DoWatches();
+        void DoWatches(DBG_DAP_CallStack* pDAPCallStack);
         void UpdateDebugDialogs(bool bClearAllData);
 
         cbProject * m_pProject;
@@ -237,6 +242,7 @@ class Debugger_DAP : public cbDebuggerPlugin
         // misc
         void DAPDebuggerResetData(dbg_DAP::ResetDataType bClearAllData);
         void OnProcessBreakpointData(const wxString & brkDescription);
+        void DoSendCommand(const wxString& cmd); // (ph 26/12/24)
 
         /// Dap events
         void OnStopped(DAPEvent & event);
@@ -389,12 +395,12 @@ class Debugger_DAP : public cbDebuggerPlugin
         std::vector<wxString> vCompletionTriggerCharacters;
 
 
-        DBG_DAP_Breakpoints * pDAPBreakpoints;
-        DBG_DAP_CallStack * pDAPCallStack;
-        DBG_DAP_Watches * pDAPWatches;
-        DBG_DAP_InfoRegisters* pDAPRegisters;
+        DBG_DAP_Breakpoints*    pDAPBreakpoints;
+        DBG_DAP_CallStack*      pDAPCallStack;
+        DBG_DAP_Watches*        pDAPWatches;
+        DBG_DAP_InfoRegisters*  pDAPRegisters;
 
-        DAPTerminalManager * m_pTerminalMgr;
+        DAPTerminalManager *    m_pTerminalMgr;
 
         wxString m_DapDebuggerPortArgFormat; // (ph 26/01/19)
 
@@ -407,8 +413,12 @@ class Debugger_DAP : public cbDebuggerPlugin
 
 #endif // __DEBUGGER_DAP_PLUGIN_H__
 //Versions
-#define VERSION "0.06.24 26/01/24"
+#define VERSION "1.00.28 26/12/25"
 // ----------------------------------------------------------------------------
+// 1.00.28 2026/12/25 In OnInitializedEvent() send users chosen disassembly flavor setting
+// 1.00.27 2026/12/24 In OnInitializedEvent() send the user command from debug settings dialog
+// 1.00.26 2026/12/23 Apply Markovic macOS fixes (other than watches).
+// 0.06.25 2026/12/23 Fix Watches window to display the watches.
 // 0.06.24 2026/01/24 Implement StepIntoInstruction and show Disaassembly window
 // 0.06.23 2026/01/20 Send terminate request to DAP server on debugger stop button
 //                      (later removed since Disconnect worked ok to do the same)

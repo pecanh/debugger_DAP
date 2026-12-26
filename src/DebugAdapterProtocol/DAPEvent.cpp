@@ -41,9 +41,11 @@ DAPEvent::DAPEvent(wxEventType commandType, int winid)
 }
 DAPEvent::~DAPEvent() {}
 DAPEvent::DAPEvent(const DAPEvent & event)
+    : wxCommandEvent(event),
+      m_object(event.m_object)
 {
-    *this = event;
 }
+// copy constructor
 DAPEvent & DAPEvent::operator=(const DAPEvent & src)
 {
     m_object = src.m_object;

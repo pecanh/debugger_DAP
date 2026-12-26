@@ -51,7 +51,7 @@ class DBG_DAP_Breakpoints
         void UpdateBreakpoint(cb::shared_ptr<cbBreakpoint> breakpoint);
         void DeleteBreakpoint(cb::shared_ptr<cbBreakpoint> breakpoint);
         void DeleteAllBreakpoints();
-        void ShiftBreakpoint(int index, int lines_to_shift) {};
+        void ShiftBreakpoint(cb_unused int index, cb_unused int lines_to_shift) {};
         bool ShiftAllFileBreakpoints(const wxString & filename, int startline, int lines);
         void EnableBreakpoint(cb::shared_ptr<cbBreakpoint> breakpoint, bool bEnable);
 

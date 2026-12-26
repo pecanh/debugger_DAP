@@ -3,7 +3,6 @@
  * http://www.gnu.org/licenses/gpl-3.0.html
  *
 */
-#define DAP_DEBUG_ENABLE 1
 
 // C++ include files
 #include <algorithm>
@@ -52,7 +51,7 @@ void DBG_DAP_Breakpoints::OnAttachReal()
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_Breakpoints::OnReleaseReal(bool appShutDown)
+void DBG_DAP_Breakpoints::OnReleaseReal([[maybe_unused]] bool appShutDown)
 // ----------------------------------------------------------------------------
 {
     // Do not log anything as we are closing
@@ -194,7 +193,7 @@ void DBG_DAP_Breakpoints::RunToCursor(const wxString & filename, int line, const
 //  "================================================================================================"
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_Breakpoints::CreateStartBreakpoints(bool force)
+void DBG_DAP_Breakpoints::CreateStartBreakpoints([[maybe_unused]] bool force)
 // ----------------------------------------------------------------------------
 {
     long lineNumBrk;
@@ -1132,7 +1131,7 @@ void DBG_DAP_Breakpoints::OnProcessBreakpointData(const wxString& brkDescription
 
 /// DAP server responded to our `initialize` request
 // ----------------------------------------------------------------------------
-void DBG_DAP_Breakpoints::OnInitializedEvent(DAPEvent & event)
+void DBG_DAP_Breakpoints::OnInitializedEvent([[maybe_unused]] DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
     // got initialized event, place breakpoints and continue

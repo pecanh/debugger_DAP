@@ -809,7 +809,7 @@ void dap::Client::ReadMemory(const wxString& memoryReference, int offset, int co
 //(ph 2024/08/19)
 // ----------------------------------------------------------------------------
 void dap::Client::GetDisassemble(uint64_t memAddr, int offset, int instructionOffset,
-                                 int instructionCount, bool resolveSymbols)
+                                 int instructionCount, [[maybe_unused]] bool resolveSymbols)
 // ----------------------------------------------------------------------------
 {
     DisassembleRequest req = MakeRequest<DisassembleRequest>();
@@ -823,7 +823,7 @@ void dap::Client::GetDisassemble(uint64_t memAddr, int offset, int instructionOf
     SendRequest(req);
 }
 // ----------------------------------------------------------------------------
-void dap::Client::GetVariableInfo(int variablesReference, wxString filter, int start, int count,
+void dap::Client::GetVariableInfo(int variablesReference, wxString filter, [[maybe_unused]] int start, int count,
                         ValueDisplayFormat format) //(ph 2024/10/10)
 // ----------------------------------------------------------------------------
 {
@@ -973,7 +973,7 @@ void dap::Client::EvaluateExpression(const wxString & expression, int frameId, E
 }
 
 // ----------------------------------------------------------------------------
-void dap::Client::Attach(int pid, const std::vector<wxString>& arguments)
+void dap::Client::Attach(int pid, [[maybe_unused]] const std::vector<wxString>& arguments)
 // ----------------------------------------------------------------------------
 {
     AttachRequest req = MakeRequest<AttachRequest>();
@@ -984,7 +984,7 @@ void dap::Client::Attach(int pid, const std::vector<wxString>& arguments)
     //        wxString lookee = arg;
     //    }
 
-    //?req.arguments.arguments = arguments;
+    //?req.arguments.arguments = arguments
     req.arguments.pid = pid;
     SendRequest(req);
 }

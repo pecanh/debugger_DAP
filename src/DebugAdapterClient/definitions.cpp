@@ -464,7 +464,7 @@ void DAPWatch::SaveWatchToXML(tinyxml2::XMLNode * pWatchesMasterNode)
     AddChildNode(pNodeWatch, "array_start", m_array_start);
     AddChildNode(pNodeWatch, "array_end", m_array_end);
     AddChildNode(pNodeWatch, "is_array", m_is_array);
-    AddChildNode(pNodeWatch, "forTooltip", m_forTooltip);
+    AddChildNode(pNodeWatch, "forTooltip", m_for_tooltip);
 }
 
 void DAPWatch::LoadWatchFromXML(tinyxml2::XMLElement * pElementWatch)
@@ -483,7 +483,7 @@ void DAPWatch::LoadWatchFromXML(tinyxml2::XMLElement * pElementWatch)
     m_array_start = ReadChildNodeInt(pElementWatch, "array_start");
     m_array_end = ReadChildNodeLong(pElementWatch, "array_end");
     m_is_array = ReadChildNodeLong(pElementWatch, "is_array");
-    m_forTooltip = ReadChildNodeBool(pElementWatch, "forTooltip");
+    m_for_tooltip = ReadChildNodeBool(pElementWatch, "forTooltip");
 }
 
 DAPMemoryRangeWatch::DAPMemoryRangeWatch(cbProject * project, dbg_DAP::LogPaneLogger * logger, uint64_t address, uint64_t size, const wxString & symbol) :
@@ -537,7 +537,7 @@ void DAPMemoryRangeWatch::SaveWatchToXML(tinyxml2::XMLNode * pMemoryRangeMasterN
     AddChildNode(pNodeMemoryRange, "symbol", m_symbol);
 }
 
-void DAPMemoryRangeWatch::LoadWatchFromXML(tinyxml2::XMLElement * pElementWatch, Debugger_DAP * dbgDAP)
+void DAPMemoryRangeWatch::LoadWatchFromXML(tinyxml2::XMLElement* pElementWatch, cb_unused Debugger_DAP* dbgDAP)
 {
     //Only load the breakpoints that belong to the current project
     m_DAPWatchClassName = ReadChildNodewxString(pElementWatch, "DAPMemoryRangeWatch");

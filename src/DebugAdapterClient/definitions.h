@@ -15,6 +15,7 @@
 #include <wx/sizer.h>
 #include <wx/string.h>
 #include <scrollingdialog.h>
+#include "wx/xrc/xmlres.h"
 
 // CB includes
 #include <debuggermanager.h>
@@ -22,6 +23,8 @@
 
 // DAP include files
 #include "debugger_logger.h"
+
+int const DAP_WatchesEventID = XRCID("DAP_WatchesEventID"); // (ph 26/10/01)
 
 class Debugger_DAP;
 
@@ -469,7 +472,6 @@ class DAPWatch : public cbWatch
             m_array_start(-1),
             m_array_end(-1),
             m_is_array(false),
-            m_forTooltip(false),
             m_value(wxEmptyString),
             m_ValueErrorMessage(false)
         {
@@ -521,15 +523,15 @@ class DAPWatch : public cbWatch
 
         void SetForTooltip(bool bForTooltip)
         {
-            m_forTooltip = bForTooltip;
+            m_for_tooltip = bForTooltip;
         }
 
         bool GetForTooltip()
         {
-            return m_forTooltip;
+            return m_for_tooltip;
         }
 
-        uint64_t const GetDAPVariableReference() const
+        uint64_t GetDAPVariableReference()
         {
             return m_DAPVariableReference;
         }
@@ -539,7 +541,7 @@ class DAPWatch : public cbWatch
             m_DAPChildVariableRequestSequence = id;
         }
 
-        int const GetDAPChildVariableRequestSequence() const
+        int GetDAPChildVariableRequestSequence() const
         {
             return m_DAPChildVariableRequestSequence;
         }
@@ -649,6 +651,7 @@ class DAPWatch : public cbWatch
         {
             return m_format;
         }
+
         wxString GetWatchFormatTowxString();
         WatchFormat GetWatchFormatFromwxString(wxString wFormat);
 
@@ -672,7 +675,8 @@ class DAPWatch : public cbWatch
         // DAP additional
         void SaveWatchToXML(tinyxml2::XMLNode * pWatchesMasterNode);
         void LoadWatchFromXML(tinyxml2::XMLElement * pElementWatch);
-
+        void   SetRect(wxRect rect){m_rect = rect;} // (ph 26/10/03)
+        wxRect GetRect(){return m_rect;}
     protected:
         virtual void DoDestroy() {}
 
@@ -696,10 +700,10 @@ class DAPWatch : public cbWatch
         long m_array_start;
         long m_array_end;
         bool m_is_array;
-        bool m_forTooltip;
 
         wxString m_value;
         bool m_ValueErrorMessage;   // True if the m_value is a message instead of data
+        wxRect m_rect = wxRect();   // for Tooltips mouse position
 };
 
 typedef std::vector<cb::shared_ptr<DAPWatch>> DAPWatchesContainer;

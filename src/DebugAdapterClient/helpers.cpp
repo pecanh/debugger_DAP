@@ -4,18 +4,50 @@
 
 //NOTE: Use this cmd to see what TCP sockets are being used: netstat -an | findstr "TCP"
 
-#include "wx/string.h"
-#include "logmanager.h"
+#if !defined(__WIN32) //Markovic
+    #include <sys/socket.h>
+    #include <netinet/in.h>
+    #include <arpa/inet.h>
+    #include <unistd.h>
+#endif
+
+
 #include <wx/utils.h>  // wxExecute
+#include "wx/string.h"
+
+#include "logmanager.h"
+#include "helpers.h"
 
 #define WXF wxString::Format
 namespace dbg_DAP
 {
 // ----------------------------------------------------------------------------
-//-int Find_available_port(int start_port = 49152, int end_port = 65535) // (ph 26/01/18)
-int Find_available_port(int start_port = 49152, int end_port = 49999)
+int Find_available_port(int start_port, int end_port)
 // ----------------------------------------------------------------------------
 {
+    #if !defined(_WIN32) //Markovic
+    // macOS has no 'ss' command, so ask the OS for a free loopback port instead:
+    // bind to port 0 on 127.0.0.1 and read back the port the kernel assigned.
+    {
+        int sock = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (sock >= 0)
+        {
+            sockaddr_in addr = {};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            addr.sin_port = 0;
+            socklen_t len = sizeof(addr);
+            int port = -1;
+            if (::bind(sock, (sockaddr*)&addr, sizeof(addr)) == 0 &&
+                ::getsockname(sock, (sockaddr*)&addr, &len) == 0)
+                port = ntohs(addr.sin_port);
+            ::close(sock);
+            if (port > 0)
+                return port;
+        }
+    }
+    #endif
+
     LogManager* pLogMgr = Manager::Get()->GetLogManager();
     #if defined(__WIN32)
         wxString command = "cmd /c netstat -ano -p TCP | findstr :49*";
@@ -114,5 +146,128 @@ bool FindPortArgFormat(const wxString& Executable, wxString& ArgFormat) // (ph 2
     return false;
 }
 
-}//end namespace dbg_DAP
+// ----------------------------------------------------------------------------
+wxString ExtractRegisterHexData(const wxString& line, wxString& restOfString) // (ph 26/10/17)
+// ----------------------------------------------------------------------------
+{
+    wxString text = line;
+    text.Trim(false); // Ignore leading whitespace.
 
+    // If extraction fails, leave the original input as the remainder.
+    restOfString = line;
+
+    if (text.IsEmpty())
+        return wxString();
+
+    size_t end = 0;
+
+    if (text[0] == wxUniChar('{'))
+    {
+        const int closingBrace = text.Find('}');
+
+        if (closingBrace == wxNOT_FOUND)
+            return wxString();
+
+        end = static_cast<size_t>(closingBrace) + 1;
+    }
+    else
+    {
+        size_t start = 0;
+
+        if (text.StartsWith(wxT("0x")) || text.StartsWith(wxT("0X")))
+            start = 2;
+        else if (text.StartsWith(wxT("x")) || text.StartsWith(wxT("X")))
+            start = 1;
+        else
+            return wxString();
+
+        end = start;
+
+        while (end < text.length())
+        {
+            const wxUniChar ch = text[end];
+
+            const bool isHexDigit =
+                (ch >= '0' && ch <= '9') ||
+                (ch >= 'a' && ch <= 'f') ||
+                (ch >= 'A' && ch <= 'F');
+
+            if (!isHexDigit)
+                break;
+
+            ++end;
+        }
+
+        if (end == start)
+            return wxString();
+    }
+
+    restOfString = text.Mid(end);
+    return text.Left(end);
+}
+
+// ----------------------------------------------------------------------------
+bool DecodeDAPMemoryData(const wxString& base64Data,         // (ph 26/10/22) AI
+                                std::vector<uint8_t>& bytes,
+                                wxString& error)
+// ----------------------------------------------------------------------------
+{
+    // Used by ReadMemory() response
+    // This function takes a Base64-encoded string (representing raw memory from
+    // the debugger) and converts it back into a sequence of raw bytes.
+
+    // Capacity Calculation: It uses wxBase64DecodedSize to calculate how many bytes
+    // the resulting decoded data will occupy. If this calculation fails (returns 0),
+    // it sets an error message and returns false.
+
+    // Decoding:
+    // It allocates a temporary buffer (decoded) based on the calculated capacity.
+    // It calls wxBase64Decode using "Strict" mode to perform the actual conversion
+    // from the Base64 string into the byte buffer.
+    // If the decoding fails (indicated by wxCONV_FAILED), it sets an error message
+    // and returns false.
+
+    // Finalization:
+    // Since the calculated capacity is often an estimate, it resizes the decoded
+    // vector to the exact length returned by the decode function.
+    // It uses bytes.swap(decoded) to efficiently move the decoded data into the
+    // output vector without copying the entire memory block.
+
+    bytes.clear();
+    error.clear();
+
+    if (base64Data.empty())
+        return true;
+
+    const size_t capacity =
+        wxBase64DecodedSize(base64Data.Length());
+
+    if (capacity == 0)
+    {
+        error = wxT("Invalid Base64 memory data.");
+        return false;
+    }
+
+    std::vector<uint8_t> decoded(capacity);
+
+    const size_t decodedLength = wxBase64Decode(
+        decoded.data(),
+        decoded.size(),
+        base64Data,
+        wxBase64DecodeMode_Strict);
+
+    if (decodedLength == wxCONV_FAILED)
+    {
+        error = wxT("Failed to decode Base64 memory data.");
+        return false;
+    }
+
+    decoded.resize(decodedLength);
+    bytes.swap(decoded);
+
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+}//end namespace dbg_DAP
+// ----------------------------------------------------------------------------

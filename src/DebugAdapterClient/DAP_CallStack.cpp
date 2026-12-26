@@ -3,7 +3,6 @@
  * http://www.gnu.org/licenses/gpl-3.0.html
  *
 */
-#define DAP_DEBUG_ENABLE 1
 
 // CB include files (not DAP)
 #include "cbdebugger_interfaces.h"
@@ -43,7 +42,7 @@ void DBG_DAP_CallStack::OnAttachReal()
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_CallStack::OnReleaseReal(bool appShutDown)
+void DBG_DAP_CallStack::OnReleaseReal([[maybe_unused]]bool appShutDown)
 // ----------------------------------------------------------------------------
 {
     // Do not log anything as we are closing
@@ -56,7 +55,7 @@ dbg_DAP::DebuggerConfiguration & DBG_DAP_CallStack::GetActiveConfigEx()
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_CallStack::UpdateDebugDialogs(bool bClearAllData)
+void DBG_DAP_CallStack::UpdateDebugDialogs([[maybe_unused]]bool bClearAllData)
 // ----------------------------------------------------------------------------
 {
     cbBacktraceDlg * pDialogBacktrace = Manager::Get()->GetDebuggerManager()->GetBacktraceDialog();
@@ -84,17 +83,19 @@ void DBG_DAP_CallStack::UpdateDebugDialogs(bool bClearAllData)
 // "===================================================================================="
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_CallStack::OnProjectOpened(CodeBlocksEvent & event)
+void DBG_DAP_CallStack::OnProjectOpened(CodeBlocksEvent& event)
 // ----------------------------------------------------------------------------
 {
     DAPDebuggerResetData(dbg_DAP::ResetDataType::ResetData_All);
+    wxUnusedVar(event);
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_CallStack::CleanupWhenProjectClosed(cbProject * project)
+void DBG_DAP_CallStack::CleanupWhenProjectClosed(cbProject* project)
 // ----------------------------------------------------------------------------
 {
     DAPDebuggerResetData(dbg_DAP::ResetDataType::ResetData_All);
+    wxUnusedVar(project);
 }
 
 // "===================================================================================================="
@@ -241,7 +242,7 @@ bool DBG_DAP_CallStack::SwitchToThread(int thread_number)
 // "                                                                                                "
 // "================================================================================================"
 
-void DBG_DAP_CallStack::DAPDebuggerResetData(dbg_DAP::ResetDataType bClearAllData)
+void DBG_DAP_CallStack::DAPDebuggerResetData([[maybe_unused]]dbg_DAP::ResetDataType bClearAllData)
 {
     m_backtrace.clear();
     m_current_frame.Reset();

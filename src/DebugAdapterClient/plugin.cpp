@@ -3,7 +3,6 @@
  * http://www.gnu.org/licenses/gpl-3.0.html
  *
 */
-#define DAP_DEBUG_ENABLE 1
 
 // System include files
 //#include <algorithm>
@@ -16,6 +15,7 @@
 #include <wx/socket.h>  //(ph 2024/05/08) Find available socket port
 #include <wx/utils.h>   //(ph 2024/08/24) FindWindowbyName()
 #include <wx/stattext.h> //(ph 2024/10/15)
+#include <wx/tokenzr.h>  // (ph 26/10/19)
 
 #ifndef __WX_MSW__
     #include <dirent.h>
@@ -98,7 +98,7 @@ namespace
         }
     }
 
-    bool wxFound(int result){return result != wxNOT_FOUND;};
+    [[maybe_unused]] bool wxFound(int result){return result != wxNOT_FOUND;};
 
     wxString m_Version = VERSION;
 
@@ -165,16 +165,17 @@ Debugger_DAP::Debugger_DAP()
     m_dapClient.Bind(wxEVT_DAP_ATTACH_RESPONSE_EVENT,           &Debugger_DAP::OnAttachToProcessResponse,this);  // (ph 25/10/01)
 
     m_dapClient.SetWantsLogEvents(true); // send use log events
-    pDAPBreakpoints = new DBG_DAP_Breakpoints(this, m_pLogger, &m_dapClient);
-    //-pDAPCallStack = new DBG_DAP_CallStack(this, m_pLogger);
-    pDAPCallStack = new DBG_DAP_CallStack(this, m_pLogger, &m_dapClient);
-    pDAPWatches = new DBG_DAP_Watches(this, m_pLogger, &m_dapClient);
+    pDAPBreakpoints =   new DBG_DAP_Breakpoints(this, m_pLogger, &m_dapClient);
+    pDAPCallStack =     new DBG_DAP_CallStack(this, m_pLogger, &m_dapClient);
+    pDAPWatches =       new DBG_DAP_Watches(this, m_pLogger, &m_dapClient);
     //(ph 2024/08/12)
     //wxString disasmFlavour = GetActiveConfigEx().GetDisassemblyFlavorCommand();
     //wxString disasmFlavour = wxString();
     // Initialize the DAPRegisters dialog pointer
     if (pDAPWatches)
         pDAPRegisters = pDAPWatches->GetInfoRegisters();
+    if (pDAPWatches and pDAPCallStack)
+        pDAPWatches->SetDAPCallStack(pDAPCallStack);
 }
 
 // destructor
@@ -352,7 +353,6 @@ void Debugger_DAP::UpdateDebugDialogs(bool bClearAllData)
 
     if (bClearAllData)
     {
-
         cbCPURegistersDlg* pDialogCPURegisters = Manager::Get()->GetDebuggerManager()->GetCPURegistersDialog();
 
         if (pDialogCPURegisters)
@@ -567,7 +567,6 @@ int Debugger_DAP::StartDebugger(cbProject* project, StartType start_type)
     if (not fnDebugger.GetFullName().Lower().Contains("lldb"))
     {
         m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("Cannot find lldb dap type debugger. Currently set to: %s"), dap_debugger), dbg_DAP::LogPaneLogger::LineType::Error);
-        //?return 5; // (ph 26/08/09) testing gdb with DAP interface
     }
 
     wxString dap_port_number = GetActiveConfigEx().GetDAP_PortNumber();
@@ -638,10 +637,20 @@ int Debugger_DAP::StartDebugger(cbProject* project, StartType start_type)
         evt.title = _("DAP Terminal Display");
         evt.pWindow = m_pTerminalMgr;
         evt.dockSide = CodeBlocksDockEvent::dsFloating;
+        evt.shown = true; // CodeBlocksDockEvent defaults to hidden //Markovic
         evt.desiredSize.Set(400, 300);
         evt.floatingSize.Set(400, 300);
         evt.minimumSize.Set(200, 150);
         evt.stretch = true;
+        Manager::Get()->ProcessEvent(evt); // Markovic
+    }
+    else if (bConsole && m_pTerminalMgr)    //Markovic
+    {
+        // Reuse the terminal from a previous session (it used to be destroyed
+        // here, so the 2nd debug run had no output window).
+        m_pTerminalMgr->AppendString("\n--- new debug session ---\n");
+        CodeBlocksDockEvent evt(cbEVT_SHOW_DOCK_WINDOW);
+        evt.pWindow = m_pTerminalMgr;
         Manager::Get()->ProcessEvent(evt);
     }
     else
@@ -651,6 +660,7 @@ int Debugger_DAP::StartDebugger(cbProject* project, StartType start_type)
             CodeBlocksDockEvent evt(cbEVT_REMOVE_DOCK_WINDOW);
             evt.pWindow = m_pTerminalMgr;
             Manager::Get()->ProcessEvent(evt);
+
             m_pTerminalMgr->Destroy();
             m_pTerminalMgr = nullptr;
         }
@@ -837,9 +847,9 @@ int Debugger_DAP::LaunchDebugger(cbProject* project,
                                  const wxString& debuggee,
                                  const wxString& dap_port_number,
                                  const wxString& working_dir,
-                                 int pid,
-                                 bool bConsole,
-                                 StartType start_type)
+                                 cb_unused int pid,
+                                 cb_unused bool bConsole,
+                                 cb_unused StartType start_type)
 // ----------------------------------------------------------------------------
 {
     //(ph 2024/06/09)
@@ -1243,6 +1253,7 @@ void Debugger_DAP::EnableBreakpoint(cb::shared_ptr<cbBreakpoint> breakpoint, boo
 void Debugger_DAP::UpdateDAPWatches(int updateType)
 // ----------------------------------------------------------------------------
 {
+    // unused
     pDAPWatches->UpdateDAPWatches(updateType);
 }
 
@@ -1251,7 +1262,6 @@ cb::shared_ptr<cbWatch> Debugger_DAP::AddWatch(const wxString& symbol, bool upda
 // ----------------------------------------------------------------------------
 {
     // external call from cbPlugin interface or debugger menu handler
-    //-return pDAPWatches->AddWatch(symbol, update);    // (ph 25/04/09)
     cb::shared_ptr<cbWatch> pWatch = pDAPWatches->AddWatch(symbol, update);
     if (pWatch and update)
         UpdateWatch(pWatch);
@@ -1290,7 +1300,7 @@ bool Debugger_DAP::HasWatch(cb::shared_ptr<cbWatch> watch)
 void Debugger_DAP::ShowWatchProperties(cb::shared_ptr<cbWatch> watch)
 // ----------------------------------------------------------------------------
 {
-    pDAPWatches->ShowWatchProperties(watch);
+    pDAPWatches->ShowWatchProperties(watch, pDAPCallStack);
 }
 
 // ----------------------------------------------------------------------------
@@ -1319,14 +1329,16 @@ void Debugger_DAP::UpdateWatch(cb_unused cb::shared_ptr<cbWatch> watch)
 // ----------------------------------------------------------------------------
 {
     // Update watch from menu via watchesdlg::OnMenuUPdate()
-    pDAPWatches->UpdateWatch(watch, pDAPCallStack);
+    //-pDAPWatches->UpdateSymbolWatch(watch, pDAPCallStack);
+    pDAPWatches->UpdateSymbolWatch(watch, pDAPCallStack, wxRect()); // (ph 26/10/05)
+
 }
 
 // ----------------------------------------------------------------------------
-void Debugger_DAP::DoWatches()
+void Debugger_DAP::DoWatches(DBG_DAP_CallStack* pDAPCallStack)
 // ----------------------------------------------------------------------------
 {
-    pDAPWatches->DoWatches();
+    pDAPWatches->DoWatches(pDAPCallStack);
 }
 
 // "================================================================================================"
@@ -1374,6 +1386,7 @@ void Debugger_DAP::SwitchToFrame(int number)
 // ----------------------------------------------------------------------------
 {
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("SwitchToFrame: %d"), number), dbg_DAP::LogPaneLogger::LineType::Debug);
+    pDAPWatches->DAPDebuggerResetData(dbg_DAP::ResetDataType::ResetData_All); //(ph 2024/05/31)
     pDAPCallStack->SwitchToFrame(number);
 }
 
@@ -1427,6 +1440,8 @@ bool Debugger_DAP::SwitchToThread(int thread_number)
 bool Debugger_DAP::ShowValueTooltip(int style)
 // ----------------------------------------------------------------------------
 {
+    // Determine if a watch tooltip can be shown or not
+
     //    if (!m_pProcess || !IsStopped())
     //return false;
     //    if (!m_State.HasDriver() || !m_State.GetDriver()->IsDebuggingStarted())
@@ -1448,19 +1463,53 @@ bool Debugger_DAP::ShowValueTooltip(int style)
 
     return true;
 }
+
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnValueTooltip(const wxString& token, const wxRect& evalRect)
+void Debugger_DAP::OnValueTooltip(const wxString& symbol, const wxRect& evalRect)
 // ----------------------------------------------------------------------------
 {
     // **Debugging**
-    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("token: %s"), token), dbg_DAP::LogPaneLogger::LineType::Debug);
+    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("token: %s"), symbol), dbg_DAP::LogPaneLogger::LineType::Debug);
 
-    EvaluateExpressionWithCallback(token, evalRect);
+    // create the tooltip watch
+    bool ok = AddTooltipWatch(symbol,evalRect);
+
+    if (not ok)
+        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("token: %s creation failed."), symbol), dbg_DAP::LogPaneLogger::LineType::Debug);
+
+    return;
 }
 // ----------------------------------------------------------------------------
-void Debugger_DAP::EvaluateExpressionCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text,const wxRect& evalRect)
+bool Debugger_DAP::AddTooltipWatch(const wxString& symbol, wxRect const& rect)
 // ----------------------------------------------------------------------------
 {
+    // **Debugging**
+    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("token: %s"), symbol), dbg_DAP::LogPaneLogger::LineType::Debug);
+
+    // Invoked from Debugger_DAP::OnValueToolTip()
+
+    // create watch and possibly update it
+    cb::shared_ptr<cbWatch> pWatch = pDAPWatches->AddWatch(symbol, /*d*/false);
+    cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(pWatch);
+    pDAPWatch->SetForTooltip(true);
+
+    if (pWatch)
+    {
+        pDAPWatches->InitializeTooltipWatch(pWatch, pDAPCallStack, rect);
+    }
+
+    if (pDAPWatch)
+        return true;
+
+    return false;
+}
+
+// ----------------------------------------------------------------------------
+void Debugger_DAP::EvaluateExpressionCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text,cb_unused const wxRect& evalRect)
+// ----------------------------------------------------------------------------
+{
+    /// Not used, but works; (was a prototype) // (ph 26/09/26)
+
     // Shows result of EvaluateExpressionWithCallback() in tooltip
 
     wxString output;
@@ -1474,20 +1523,24 @@ void Debugger_DAP::EvaluateExpressionCallback(bool success, const wxString& resu
     // AddLog(output);
     Manager::Get()->GetLogManager()->DebugLog(output);
 
-    //?cb::shared_ptr<dbg_DAP::DAPWatch> pWatch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, text, true,true));
-    cb::shared_ptr<dbg_DAP::DAPWatch> pWatch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, output, true,true));
-    pWatch->SetValue(result);
-    pWatch->SetType(type);
-    bool shown = Manager::Get()->GetDebuggerManager()->GetInterfaceFactory()->ShowValueTooltip(pWatch, evalRect);
-    if (not shown)
+    wxString value = wxString();
+    if (result.StartsWith("wxString @"))
     {
-        Manager::Get()->GetDebuggerManager()->GetActiveDebugger()->DeleteWatch(pWatch);
+        value = result.Mid(10);
     }
+
+    cb::shared_ptr<dbg_DAP::DAPWatch> pWatch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, text, true,true));
+    pWatch->SetValue(result);
+    if (value.Length())
+        pWatch->SetValue(value);
+    pWatch->SetType(type);
+    pWatch->SetDAPVariableReference(variablesReference);
 }
 // ----------------------------------------------------------------------------
 void Debugger_DAP::EvaluateExpressionWithCallback(const wxString& token, const wxRect& evalRect)
 // ----------------------------------------------------------------------------
 {
+    /// not called from anywhere (was a prototype) // (ph 26/09/26)
 
     int activeStackFrame = pDAPCallStack->GetActiveStackFrame();
     if (activeStackFrame < 0) return; //(ph 2025/01/26)
@@ -1504,12 +1557,6 @@ void Debugger_DAP::EvaluateExpressionWithCallback(const wxString& token, const w
         }
     );
 }
-// ----------------------------------------------------------------------------
-void Debugger_DAP::AddTooltipWatch(const wxString& symbol, wxRect const& rect)
-// ----------------------------------------------------------------------------
-{
-    return;
-}
 
 // =============================================================================
 //      ___                _            __  __
@@ -1518,193 +1565,373 @@ void Debugger_DAP::AddTooltipWatch(const wxString& symbol, wxRect const& rect)
 //     |___/_\_\__,_|_|_|_|_|_||_\___| |_|  |_\___|_|_|_\___/_|  \_, |
 //                                                               |__/
 // =============================================================================
-
+// (ph 26/10/22) AI
 // ----------------------------------------------------------------------------
-void Debugger_DAP::GetMemoryWithCallback(const wxString& tokenStr, const int count) //(ph 2024/10/10)
-// ----------------------------------------------------------------------------
-{
-    // To print the address of a variable use
-    //      "expr --raw -- &variable" or "frame var -L var-name"
-    // Read content of a register
-    //      $$eax or "reg read eax"; the $$ is just a flag to use "reg read ..."
-    //      p/x $<reg-name> //print hex value
-    // To print the memory addressed of a register
-    //      memory read -s1 -f x $reg
-    // To print data (32 hex bytes) at an address:
-    //      x32xb <addr> or x/32x &var-name
-
-    // CB/GDB/CDB debugger always sent this command:
-    //    {
-    //        cbExamineMemoryDlg *dialog = Manager::Get()->GetDebuggerManager()->GetExamineMemoryDialog();
-    //        const wxString &address = CleanStringValue(dialog->GetBaseAddress());
-    //        m_Cmd.Printf(_T("x/%dxb %s"), dialog->GetBytes(), address.c_str());
-    //    }
-    //      by default, we do the same here. It also works for lldb.
-
-    int activeStackFrame = pDAPCallStack->GetActiveStackFrame();
-    if (activeStackFrame < 0) return; //(ph 2025/01/26)
-
-    cbStackFrame::ConstPointer pStackFrame = pDAPCallStack->GetStackFrame(activeStackFrame);
-    const dbg_DAP::cbStackFrameXtn* pXtn = static_cast<const dbg_DAP::cbStackFrameXtn*>(pStackFrame.get());
-    int stackID = 0;
-    if (tokenStr.empty()) return;
-    wxString exprsn = wxString::Format("x/%dxb %s", count, tokenStr);
-    if (tokenStr.StartsWith("$$"))
-        //exprsn = wxString::Format("reg read %s", tokenStr.Mid(2));    //decimal
-        exprsn = wxString::Format("p/x %s", tokenStr.Mid(1));           //hex
-    // When the token starts with a '?', use it verbatum.
-    if (tokenStr.StartsWith("?") and (tokenStr.Length() > 1))
-        exprsn = tokenStr.Mid(1);
-    // We'll need the current stack id to use as the lldb environment
-    if (pXtn)
-        stackID = pXtn->GetDAPStackId();
-
-    // Hand the client our info and a function to execute using our environment
-    // See the next function below for the results of the callback.
-
-    m_dapClient.EvaluateExpression( exprsn, stackID, dap::EvaluateContext::REPL,
-        [this, exprsn](bool success, const wxString& result, const wxString& type, int variablesReference)
-        {
-            GetMemoryCallback(success, result, type, variablesReference, exprsn);
-        }
-    );
-}
-// ----------------------------------------------------------------------------
-void Debugger_DAP::GetMemoryCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text)
-// ----------------------------------------------------------------------------
-{   //(ph 2024/10/10)
-
-    // If the ExamineMemoryDlg is still shown on the screen,
-    // fill the Examine memory dialog class with the results of the
-    //      DAP/lldb get memory REPL results
-
-    wxString output;
-    if (not success) {
-        output << "ERROR: failed to evaluate expression\n";
-        Manager::Get()->GetLogManager()->DebugLogError(output);
-    }
-    // create a convenience string from the DAP json results
-    output << text << " = " << result;
-    if (type.Length()) output << " [" << type  << "]"; //-variablesReference: " << variablesReference;
-    Manager::Get()->GetLogManager()->DebugLog(output);
-
-    cbExamineMemoryDlg* pDlg = Manager::Get()->GetDebuggerManager()->GetExamineMemoryDialog();
-    wxWindow* pMemoryWin = Manager::Get()->GetDebuggerManager()->GetExamineMemoryDialog()->GetWindow();
-    if ((not pMemoryWin) or (not pMemoryWin->IsShownOnScreen()) )
-        return;
-    wxString addrStr = pDlg->GetBaseAddress();
-    uint64_t count = pDlg->GetBytes();
-    if (addrStr.empty() or (count == 0))
-        return;
-
-    pDlg->Begin();  //freezes the window
-    pDlg->Clear();  // clears previous displayed data
-    int outted = 0; // flag determines if dialog data was filled
-
-    wxString addr;
-    std::vector<uint8_t> values;
-    wxArrayString lines = GetArrayFromString(output, _T('\n'));
-    for (unsigned int i = 0; i < lines.GetCount(); ++i)
-    {
-        outted = 0;
-        if (lines[i].Lower().StartsWith("error: "))
-        {
-            pDlg->AddError(lines[i]);
-            continue;
-        }
-        if (ParseExamineMemoryLine(addr, values, lines[i]))
-        {
-            wxString hexByte;
-            for (uint8_t v : values)
-            {
-                hexByte = wxString::Format(wxT("%02x"), v);
-                pDlg->AddHexByte(addr, hexByte);
-                outted++;
-            }
-        }
-        else
-        {
-            pDlg->AddError(lines[i]);
-            outted++;
-            continue;
-        }
-        // if nothing was output but there was data, output the additional data
-        // usually an error message or additional lldb info
-        if ((not outted) and lines[i].Length())
-        {
-            // remove the unneeded lldb var ref id if present.
-            int posn = lines[i].Find("variablesReference: ");
-            if ( wxFound(posn))
-                lines[i] = lines[i].Mid(0,posn);
-            pDlg->AddError(lines[i]);
-        }
-    }
-
-    pDlg->End();
-
-    return;
-}
-// regex to find/format hex bytes and ascii info (used below)
-const wxRegEx reExamineMemoryLine(wxT("[[:blank:]]*(0x[0-9a-f]+)[[:blank:]]<.+>:[[:blank:]]+(.+)"));
-
-// ----------------------------------------------------------------------------
-bool Debugger_DAP::ParseExamineMemoryLine(wxString &resultAddr, std::vector<uint8_t> &resultValues,
-                               const wxString &outputLine)
+void Debugger_DAP::GetMemoryWithCallback(const wxString& tokenStr,
+                                         const int count)
 // ----------------------------------------------------------------------------
 {
-    // output is a series of:
-    //
-    // 0x22ffc0:       0xf0    0xff    0x22    0x00    0x4f    0x6d    0x81    0x7c
-    // or
-    // 0x85267a0 <RS485TxTask::taskProc()::rcptBuf>:   0x00   0x00   0x00   0x00   0x00   0x00   0x00   0x00
-    // or
-    // > x /108xb 0xa0000000
-    // Cannot access memory at address 0xa0000000
-    // 0xa0000000:
+    // The existing name is retained to avoid changing callers.
+    // Results now arrive through OnReadMemoryResponse().
 
-    resultValues.clear();
-    resultAddr.clear();
+    if (count <= 0)
+        return;
 
-    if (outputLine.StartsWith(wxT("Cannot access memory at address ")))
-        return false;
-
-    wxString memory;
-    if (reExamineMemoryLine.Matches(outputLine))
+    if (!supportsReadMemoryRequest)
     {
-        resultAddr = reExamineMemoryLine.GetMatch(outputLine, 1);
-        memory = reExamineMemoryLine.GetMatch(outputLine, 2);
+        Manager::Get()->GetLogManager()->DebugLogError(
+            wxT("The debug adapter does not advertise readMemory support."));
+        return;
+    }
+
+    wxString memoryReference = tokenStr;
+    memoryReference.Trim(true);
+    memoryReference.Trim(false);
+
+    if (memoryReference.empty())
+        return;
+
+    if (!memoryReference.Lower().StartsWith(wxT("0x")))
+    {
+        Manager::Get()->GetLogManager()->DebugLogError(
+            wxT("This native memory-read path currently requires a ")
+            wxT("hexadecimal address beginning with 0x."));
+        return;
+    }
+
+    unsigned long long address = 0;
+
+    if (!memoryReference.Mid(2).ToULongLong(&address, 16))
+    {
+        Manager::Get()->GetLogManager()->DebugLogError(
+            wxT("Invalid hexadecimal memory address."));
+        return;
+    }
+
+    memoryReference = wxT("0x") + memoryReference.Mid(2);
+
+    m_dapClient.ReadMemory(memoryReference, 0, count);
+
+}//end GetMemoryWithCallback
+// ----------------------------------------------------------------------------
+void Debugger_DAP::GetMemoryWithCallbackDeprecated(const wxString& tokenStr,
+                                         const int count)
+// ----------------------------------------------------------------------------
+{
+    if (tokenStr.empty())
+        return;
+
+    const int activeStackFrame = pDAPCallStack->GetActiveStackFrame();
+    if (activeStackFrame < 0)
+        return;
+
+    cbStackFrame::ConstPointer pStackFrame =
+        pDAPCallStack->GetStackFrame(activeStackFrame);
+
+    if (!pStackFrame)
+        return;
+
+    const dbg_DAP::cbStackFrameXtn* pXtn =
+        static_cast<const dbg_DAP::cbStackFrameXtn*>(pStackFrame.get());
+
+    if (!pXtn)
+        return;
+
+    const int stackID = pXtn->GetDAPStackId();
+
+    wxString command;
+
+    if (tokenStr.StartsWith(wxT("$$")))
+    {
+        if (tokenStr.Length() <= 2)
+            return;
+
+        // Preserve the existing behavior:
+        // $$eax -> p/x $eax
+        //
+        // This prints the register value; it does not read the memory
+        // pointed to by the register.
+        command = wxT("p/x ");
+        command += tokenStr.Mid(1);
+    }
+    else if (tokenStr.StartsWith(wxT("?")))
+    {
+        if (tokenStr.Length() <= 1)
+            return;
+
+        // Preserve the existing behavior:
+        // ?<command> -> execute <command>.
+        command = tokenStr.Mid(1);
     }
     else
     {
-        if (outputLine.First(wxT(':')) == -1)
-        {
-            return false;
-        }
-        resultAddr = outputLine.BeforeFirst(wxT(':'));
-        memory = outputLine.AfterFirst(wxT(':'));
+        if (count <= 0)
+            return;
+
+        // Read 'count' one-byte items, displayed in hexadecimal.
+        command = wxString::Format(
+            wxT("memory read --size 1 --format x --count %d "),
+            count);
+
+        command += tokenStr;
     }
 
-    size_t pos = memory.find(wxT('x'));
-    wxString hexbyte;
-    while (pos != wxString::npos)
+    // Force LLDB command execution rather than C/C++ expression evaluation.
+    // This assumes lldb-dap's default commandEscapePrefix: a backtick.
+    wxString expression = command;
+
+    if (!expression.StartsWith(wxT("`")))
+        expression.Prepend(wxT("`"));
+
+    m_dapClient.EvaluateExpression(
+        expression,
+        stackID,
+        dap::EvaluateContext::REPL,
+        [this, command](bool success,
+                        const wxString& result,
+                        const wxString& type,
+                        int variablesReference)
+        {
+            GetMemoryCallbackDeprecated(
+                success,
+                result,
+                type,
+                variablesReference,
+                command);
+        });
+}
+// ----------------------------------------------------------------------------
+void Debugger_DAP::GetMemoryCallbackDeprecated(bool success,
+                                    const wxString& result,
+                                    const wxString& type,
+                                    int variablesReference,
+                                    const wxString& text)
+// ----------------------------------------------------------------------------
+{
+    // Retained for compatibility with the existing callback signature.
+    (void)variablesReference;
+
+    // Log the request and response, but do not pass this decorated text
+    // to the memory parser.
+    wxString output;
+    output << text << wxT(" = ") << result;
+
+    if (!type.empty())
+        output << wxT(" [") << type << wxT("]");
+
+    if (success)
     {
-        hexbyte.clear();
-        hexbyte << memory[pos + 1];
-        hexbyte << memory[pos + 2];
-        unsigned long value;
-        hexbyte.ToULong(&value,16);
-        resultValues.push_back(static_cast<uint8_t>(value));
-        pos = memory.find(wxT('x'), pos + 1); // skip current 'x'
+        Manager::Get()->GetLogManager()->DebugLog(output);
     }
+    else
+    {
+        wxString errorOutput;
+        errorOutput << wxT("ERROR: memory/command request failed\n");
+        errorOutput << output;
+
+        Manager::Get()->GetLogManager()->DebugLogError(errorOutput);
+    }
+
+    cbExamineMemoryDlg* pDlg =
+        Manager::Get()->GetDebuggerManager()->GetExamineMemoryDialog();
+
+    if (!pDlg)
+        return;
+
+    wxWindow* pMemoryWin = pDlg->GetWindow();
+
+    if (!pMemoryWin || !pMemoryWin->IsShownOnScreen())
+        return;
+
+    // A failed evaluation is an error message, not a memory dump.
+    if (!success)
+    {
+        pDlg->Begin();
+        pDlg->Clear();
+
+        if (result.empty())
+            pDlg->AddError(wxT("Memory/command request failed."));
+        else
+            pDlg->AddError(result);
+
+        pDlg->End();
+        return;
+    }
+
+    const wxString addrStr = pDlg->GetBaseAddress();
+    const uint64_t count = pDlg->GetBytes();
+
+    if (addrStr.empty() || count == 0)
+        return;
+
+    pDlg->Begin();
+    pDlg->Clear();
+
+    bool displayedAnything = false;
+
+    // Important: parse only the actual LLDB result.
+    // Do not parse "text = result" from the logging string.
+    wxArrayString lines = GetArrayFromString(result, wxT('\n'));
+
+    for (size_t i = 0; i < lines.GetCount(); ++i)
+    {
+        wxString line = lines[i];
+        line.Trim(true);
+        line.Trim(false);
+
+        if (line.empty())
+            continue;
+
+        wxString addr;
+        std::vector<uint8_t> values;
+
+        if (ParseExamineMemoryLine(addr, values, line))
+        {
+            for (uint8_t value : values)
+            {
+                const wxString hexByte = wxString::Format(
+                    wxT("%02x"),
+                    static_cast<unsigned int>(value));
+
+                // Preserve the dialog API usage from the existing code:
+                // pass the parsed line address for each byte in that line.
+                pDlg->AddHexByte(addr, hexByte);
+            }
+
+            displayedAnything = true;
+        }
+        else
+        {
+            // Preserve errors and other command output instead of trying
+            // to interpret them as bytes.
+            pDlg->AddError(line);
+            displayedAnything = true;
+        }
+    }
+
+    if (!displayedAnything)
+        pDlg->AddError(wxT("The memory/command request returned no output."));
+
+    pDlg->End();
+}
+
+//ParseExamineMemoryLine()
+//This version accepts both of these forms:
+//  0x22ffc0: 0xf0 0xff 0x22 0x00
+//  0x85267a0 <RS485TxTask::taskProc()::rcptBuf>: 0x00 0x01 0x02 0x03
+//
+//It also permits trailing ASCII output after the hexadecimal byte tokens.
+// ----------------------------------------------------------------------------
+bool Debugger_DAP::ParseExamineMemoryLine(wxString& resultAddr,
+                                            std::vector<uint8_t>& resultValues,
+                                                const wxString& outputLine)
+// ----------------------------------------------------------------------------
+{
+    resultAddr.clear();
+    resultValues.clear();
+
+    wxString line = outputLine;
+    line.Trim(true);
+    line.Trim(false);
+
+    if (line.empty())
+        return false;
+
+    if (!line.Lower().StartsWith(wxT("0x")))
+        return false;
+
+    // Extract the address before whitespace, ':' or a symbolic label.
+    size_t addressEnd = 0;
+
+    while (addressEnd < line.Length())
+    {
+        const wxChar ch = line[addressEnd];
+
+        if (ch == wxT(' ')  ||
+            ch == wxT('\t') ||
+            ch == wxT(':')  ||
+            ch == wxT('<'))
+        {
+            break;
+        }
+
+        ++addressEnd;
+    }
+
+    const wxString address = line.Left(addressEnd);
+
+    if (address.Length() <= 2)
+        return false;
+
+    // Validate the address without changing its displayed representation.
+    unsigned long long numericAddress = 0;
+
+    if (!address.Mid(2).ToULongLong(&numericAddress, 16))
+        return false;
+
+    wxString remainder = line.Mid(addressEnd);
+    remainder.Trim(false);
+
+    // Optional symbolic label:
+    // <RS485TxTask::taskProc()::rcptBuf>
+    //
+    // Do not split at the first ':' because the label may contain '::'.
+    if (remainder.StartsWith(wxT("<")))
+    {
+        const int labelEnd = remainder.Find(wxT('>'));
+
+        if (labelEnd == wxNOT_FOUND)
+            return false;
+
+        remainder = remainder.Mid(
+            static_cast<size_t>(labelEnd) + 1);
+
+        remainder.Trim(false);
+    }
+
+    // The address or symbolic label must be followed by ':'.
+    if (!remainder.StartsWith(wxT(":")))
+        return false;
+
+    const wxString memory = remainder.Mid(1);
+
+    wxStringTokenizer tokens(memory, wxT(" \t\r\n"));
+    std::vector<uint8_t> parsedValues;
+
+    while (tokens.HasMoreTokens())
+    {
+        const wxString token = tokens.GetNextToken();
+
+        // Each byte must be exactly 0xNN.
+        // Stop at trailing ASCII or other non-byte text.
+        if (token.Length() != 4 ||
+            !token.Lower().StartsWith(wxT("0x")))
+        {
+            break;
+        }
+
+        unsigned long value = 0;
+
+        if (!token.Mid(2).ToULong(&value, 16) || value > 0xff)
+            break;
+
+        parsedValues.push_back(static_cast<uint8_t>(value));
+    }
+
+    if (parsedValues.empty())
+        return false;
+
+    resultAddr = address;
+    resultValues.swap(parsedValues);
 
     return true;
 }//end ParseExamineMemoryLine()
 // ----------------------------------------------------------------------------
-void Debugger_DAP::SendCommand(const wxString& cmd, bool debugLog)
+void Debugger_DAP::SendCommand(const wxString& cmd, cb_unused bool debugLog)
 // ----------------------------------------------------------------------------
 {
     // Send a user command from the Debugger log tab command box to the debugger.
-    //NOTE: The debugLog param is always set to true below and prints to
+    // NOTE: The debugLog param is always set to true below and prints to
     //      the Code::Blocks Debug log tab.
 
     if(not Debugger_State::IsRunning())
@@ -1756,7 +1983,7 @@ void Debugger_DAP::SendCommandWithCallback(const wxString& cmdStr, bool debugLog
     );
 }//end SendCommandWithCallback
 // ----------------------------------------------------------------------------
-void Debugger_DAP::SendCommandCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text, bool debugLog)
+void Debugger_DAP::SendCommandCallback(bool success, const wxString& result, const wxString& type, cb_unused int variablesReference, const wxString& text, bool debugLog)
 // ----------------------------------------------------------------------------
 {   //(ph 2024/10/19)
 
@@ -1885,10 +2112,12 @@ bool Debugger_DAP::IsAttachedToProcess() const
 //=============================================================================
 
 // ----------------------------------------------------------------------------
-void Debugger_DAP::ConvertDirectory(wxString& str, wxString base, bool relative)
+void Debugger_DAP::ConvertDirectory(wxString& cb_unused str, cb_unused wxString base, cb_unused bool relative)
 // ----------------------------------------------------------------------------
 {
     //    dbg_DAP::ConvertDirectory(str, base, relative);
+
+    wxUnusedVar(str);
 }
 
 // ----------------------------------------------------------------------------
@@ -2500,8 +2729,45 @@ void Debugger_DAP::OnInitializedEvent(DAPEvent & event)
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
     pDAPBreakpoints->OnInitializedEvent(event);
     pDAPWatches->OnInitializedEvent(event);
+
+    // Send the users Debugger Initialize conmnands from the Setting>Debugger dialog // (ph 26/12/24)
+    dbg_DAP::DebuggerConfiguration& active_config = GetActiveConfigEx();
+    wxString initCmdsStr = active_config.GetInitialCommands();
+    wxArrayString commands = GetArrayFromString(initCmdsStr,"\n");
+    for (unsigned ii = 0; ii < commands.GetCount(); ++ii)
+        DoSendCommand(commands[ii]);
+
+    // Send the user debug disassembly flavor   // (ph 26/12/25)
+    wxString setFlavorCmd = GetActiveConfigEx().GetDisassemblyFlavorCommand();
+    DoSendCommand(setFlavorCmd);
+
     // Let DAP server know that we have completed the configuration required
     m_dapClient.ConfigurationDone();
+}
+// ------------------------------------------------------------------
+void Debugger_DAP::DoSendCommand(const wxString& cmd)   // (ph 26/12/24))
+// ------------------------------------------------------------------
+{
+    wxString line = cmd;
+    line.Trim(true).Trim(false);
+    if (line.IsEmpty() || line.StartsWith("#"))
+        return;
+
+    // gdbmi escapes newlines and quotes for MI. DAP carries the text in a JSON
+    // string, so the Json layer does the escaping: send the raw command.
+    // The backtick makes lldb-dap run it as an LLDB command, not an expression.
+    wxString replCmd = "`" + line;
+
+    // No frame yet (the process has not stopped), so pass -1.
+    m_dapClient.EvaluateExpression(
+        replCmd, -1, dap::EvaluateContext::REPL,   // confirm the enum name
+        [this, line](bool ok, const wxString& result, const wxString&, int)
+        {
+            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+                wxString::Format("init cmd '%s' %s %s", line, ok ? "ok:" : "FAILED:", result),
+                ok ? dbg_DAP::LogPaneLogger::LineType::UserDisplay
+                   : dbg_DAP::LogPaneLogger::LineType::Error);
+        });
 }
 
 #define SHOW_RESPONSE_DATA(msg, OptType, variable)                              \
@@ -2689,6 +2955,7 @@ void Debugger_DAP::OnStopped(DAPEvent & event)
     //Clear any previous stack position setting that the user may have set.
     // Esp: switched to or selected a non-active stack position.
     pDAPCallStack->DAPDebuggerResetData(dbg_DAP::ResetDataType::ResetData_All); //(ph 2024/05/31)
+    pDAPWatches->DAPDebuggerResetData(dbg_DAP::ResetDataType::ResetData_All); //(ph 2024/05/31)
 
     if (stopped_data)
     {
@@ -2742,6 +3009,7 @@ void Debugger_DAP::OnStopped(DAPEvent & event)
 void Debugger_DAP::OnScopes(DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
+    // Scopes will ask for variables
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
     pDAPWatches->OnScopes(event);
 }
@@ -2754,11 +3022,12 @@ void Debugger_DAP::OnVariables(DAPEvent & event)
     pDAPWatches->OnVariables(event);
 }
 
-/// Received a response to `GetFrames()` call
 // ----------------------------------------------------------------------------
 void Debugger_DAP::OnStackTrace(DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
+    // Received a response to `GetFrames()` call
+
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
     pDAPCallStack->OnStackTrace(event);
     dap::StackTraceResponse* stack_trace_data = event.GetDapResponse()->As<dap::StackTraceResponse>();
@@ -2784,8 +3053,6 @@ void Debugger_DAP::OnStackTrace(DAPEvent & event)
             #endif
             wxString sFileName = stack.source.path;
 
-            //?wxString instructionPointerReference = stack.instructionPointerReference;
-
             if ((not sFileName.IsEmpty()) && (not bFileFound))
             {
                 wxFileName fnFileName(sFileName);
@@ -2798,10 +3065,14 @@ void Debugger_DAP::OnStackTrace(DAPEvent & event)
                     SyncEditor(sFileName, lineNumber, true);
                     // request the scopes for the first stack
                     m_dapClient.GetScopes(stack.id);
+                    // Refresh the user watches
+                    DoWatches(pDAPCallStack);
+
                 }
             }
-        }
-    }
+        }//endfor (const auto & stack : stack_trace_data->stackFrames)
+
+    }//endif (stack_trace_data)
 }
 
 /// Debuggee process exited, print the exit code
@@ -3053,7 +3324,7 @@ void Debugger_DAP::OnDisassembleResponse(DAPEvent & event) //(ph 2024/08/26)
     }//endif success
 }//end OnDisassembleResponse
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnGotoResponse(DAPEvent & event) //(ph 2024/11/08)
+void Debugger_DAP::OnGotoResponse(cb_unused DAPEvent & event) //(ph 2024/11/08)
 // ----------------------------------------------------------------------------
 {
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
@@ -3110,21 +3381,21 @@ void Debugger_DAP::OnGotoTargetsResponse(DAPEvent & event) //(ph 2024/11/12)
 
 }//end OnGtoResponse
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnStopOnEntryEvent(DAPEvent & event)
+void Debugger_DAP::OnStopOnEntryEvent(cb_unused DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
 }
 
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnProcessEvent(DAPEvent & event)
+void Debugger_DAP::OnProcessEvent(cb_unused DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
 }
 
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnBreakpointEvent(DAPEvent & event)
+void Debugger_DAP::OnBreakpointEvent(cb_unused DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
     // Breakpoint response when DAP sets a breakpoint
@@ -3132,7 +3403,7 @@ void Debugger_DAP::OnBreakpointEvent(DAPEvent & event)
 }
 
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnContinuedEvent(DAPEvent & event)
+void Debugger_DAP::OnContinuedEvent(cb_unused DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
@@ -3141,7 +3412,7 @@ void Debugger_DAP::OnContinuedEvent(DAPEvent & event)
 }
 
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnDebugPYWaitingForServerEvent(DAPEvent & event)
+void Debugger_DAP::OnDebugPYWaitingForServerEvent(cb_unused DAPEvent & event)
 // ----------------------------------------------------------------------------
 {
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
@@ -3161,21 +3432,153 @@ void Debugger_DAP::OnDebugPYWaitingForServerEvent(DAPEvent & event)
 // MACOS:: /usr/local/opt/llvm/bin/lldb-vscode -port 12345
 // --personality=debuging --multiple-instance
 
+// (ph 26/10/22) AI
 // ----------------------------------------------------------------------------
-void Debugger_DAP::OnReadMemoryResponse(DAPEvent & event)
+void Debugger_DAP::OnReadMemoryResponse(DAPEvent& event)
 // ----------------------------------------------------------------------------
 {
-    dap::ReadMemoryResponse* resp = event.GetDapResponse()->As<dap::ReadMemoryResponse>();
-    if (resp && resp->success)
+    if (!event.GetDapResponse())
     {
-        // 'resp->data' contains the base64 encoded memory content
-        Manager::Get()->GetLogManager()->DebugLog("ReadMemory success. Data: " + resp->data);
+        Manager::Get()->GetLogManager()->DebugLogError(
+            wxT("readMemory returned no response object."));
+        return;
     }
-    else if (resp)
+
+    dap::ReadMemoryResponse* resp =
+        event.GetDapResponse()->As<dap::ReadMemoryResponse>();
+
+    if (!resp)
     {
-        Manager::Get()->GetLogManager()->DebugLog("ReadMemory failed: " + resp->message);
+        Manager::Get()->GetLogManager()->DebugLogError(
+            wxT("Unable to interpret the readMemory response."));
+        return;
     }
-}
+
+    // The DAP library (dap.cpp) returns -1 when this optional integer is unavailable.
+    // Interpret that sentinel as zero without modifying the response object.
+    const int unreadableBytes =
+        (resp->unreadableBytes == -1) ? 0 : resp->unreadableBytes;
+
+    wxString error;
+    wxString notice;
+    wxString dialogAddress;
+    std::vector<uint8_t> bytes;
+
+    if (!resp->success)
+    {
+        error = resp->message;
+
+        if (error.empty())
+            error = wxT("The readMemory request failed.");
+    }
+    else if (unreadableBytes < 0)
+    {
+        error = wxT("readMemory returned an invalid negative unreadableBytes value.");
+    }
+    else if (!dbg_DAP::DecodeDAPMemoryData(resp->data, bytes, error))
+    {
+        // DecodeDAPMemoryData() supplied the error message.
+    }
+    else
+    {
+        if (!bytes.empty())
+        {
+            wxString addressText = resp->address;
+            addressText.Trim(true);
+            addressText.Trim(false);
+
+            unsigned long long startAddress = 0;
+            bool validAddress = false;
+
+            if (addressText.Lower().StartsWith(wxT("0x")))
+            {
+                validAddress = addressText.Mid(2).ToULongLong(
+                    &startAddress, 16);
+            }
+            else
+            {
+                validAddress = addressText.ToULongLong(
+                    &startAddress, 10);
+            }
+
+            if (!validAddress)
+            {
+                error =
+                    wxT("readMemory returned an invalid starting address: ");
+                error += resp->address;
+            }
+            else
+            {
+                dialogAddress = wxString::Format(
+                    wxT("0x%llx"), startAddress);
+            }
+        }
+
+        if (error.empty())
+        {
+            if (unreadableBytes > 0)
+            {
+                notice = wxString::Format(
+                    wxT("Read %llu byte(s); ")
+                    wxT("%d following byte(s) were unreadable."),
+                    static_cast<unsigned long long>(bytes.size()),
+                    unreadableBytes);
+            }
+            else if (bytes.empty())
+            {
+                notice =
+                    wxT("The memory request returned no readable bytes.");
+            }
+        }
+    }
+
+    if (!error.empty())
+    {
+        Manager::Get()->GetLogManager()->DebugLogError(error);
+    }
+
+    cbExamineMemoryDlg* pDlg =
+        Manager::Get()->GetDebuggerManager()->GetExamineMemoryDialog();
+
+    if (!pDlg)
+        return;
+
+    wxWindow* pMemoryWin = pDlg->GetWindow();
+
+    if (!pMemoryWin || !pMemoryWin->IsShownOnScreen())
+        return;
+
+    pDlg->Begin();
+    pDlg->Clear();
+
+    if (!error.empty())
+    {
+        pDlg->AddError(error);
+        pDlg->End();
+        return;
+    }
+
+    for (uint8_t value : bytes)
+    {
+        const wxString hexByte = wxString::Format(
+            wxT("%02x"),
+            static_cast<unsigned int>(value));
+
+        // AddHexByte() obtains the starting address from the first byte
+        // and advances subsequent row addresses internally.
+        pDlg->AddHexByte(dialogAddress, hexByte);
+    }
+
+    pDlg->End();
+
+    if (!notice.empty())
+    {
+        if (!bytes.empty())
+            notice.Prepend(wxT("\n"));
+
+        pDlg->AddError(notice);
+    }
+}//end OnReadMemoryResponse
 
 // "==================================================================================================================="
 //       ____   ___ __             ____             _

@@ -3,7 +3,6 @@
  * http://www.gnu.org/licenses/gpl-3.0.html
  *
 */
-#define DAP_DEBUG_ENABLE 1
 
 // C++ include files
 #include <algorithm>
@@ -25,6 +24,7 @@
 #include "debugger_logger.h"
 #include "DAP_Debugger_State.h"
 #include "dlg_WatchEdit.h"
+#include "helpers.h"    // (ph 26/10/17)
 
 //XML file root tag for data
 static const char * XML_CFG_ROOT_TAG = "Debugger_layout_file";
@@ -40,6 +40,10 @@ DBG_DAP_Watches::DBG_DAP_Watches(cbDebuggerPlugin * plugin, dbg_DAP::LogPaneLogg
 {
     m_pInforRegisters =  new DBG_DAP_InfoRegisters(m_plugin, m_pLogger, wxString());
 
+    // event receivers for OnVariableCheck()
+    Bind(wxEVT_MENU,&DBG_DAP_Watches::OnInitTooltipWatchDone, this, DAP_WatchesEventID);
+    Bind(wxEVT_MENU,&DBG_DAP_Watches::OnUpdateSymbolEvaluateDone, this, DAP_WatchesEventID);
+    Bind(wxEVT_MENU,&DBG_DAP_Watches::OnUpdateSymbolWatchDone, this, DAP_WatchesEventID);
 }
 
 // ----------------------------------------------------------------------------
@@ -59,7 +63,7 @@ void DBG_DAP_Watches::OnAttachReal()
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_Watches::OnReleaseReal(bool appShutDown)
+void DBG_DAP_Watches::OnReleaseReal([[maybe_unused]]bool appShutDown)
 // ----------------------------------------------------------------------------
 {
     // Do not log anything as we are closing
@@ -75,7 +79,7 @@ dbg_DAP::DebuggerConfiguration & DBG_DAP_Watches::GetActiveConfigEx()
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_Watches::UpdateDebugDialogs(bool bClearAllData)
+void DBG_DAP_Watches::UpdateDebugDialogs([[maybe_unused]]bool bClearAllData)
 // ----------------------------------------------------------------------------
 {
     cbWatchesDlg * pDialogWatches = Manager::Get()->GetDebuggerManager()->GetWatchesDialog();
@@ -147,14 +151,27 @@ void DBG_DAP_Watches::CleanupWhenProjectClosed(cbProject* pProject)
 // "       \_/\_/     \__,_|  \__|  \___| |_| |_|  \___| |___/                                    "
 // "                                                                                              "
 // "=============================================================================================="
-
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::DispatchNextCallback()
+// ----------------------------------------------------------------------------
+{
+    if (not m_CallbackIds.empty()) // (ph 26/10/02)
+    {
+        wxCommandEvent evtDAPDone(wxEVT_MENU, DAP_WatchesEventID);
+        evtDAPDone.SetEventObject(this);
+        evtDAPDone.SetString(m_CallbackIds.front());
+        m_CallbackIds.pop_front();
+        wxPostEvent(this, evtDAPDone);
+    }
+}
 // ----------------------------------------------------------------------------
 void DBG_DAP_Watches::CreateStartWatches()
 // ----------------------------------------------------------------------------
 {
     if (m_DAP_watches.empty())
     {
-        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("No watches"), dbg_DAP::LogPaneLogger::LineType::Debug);
+        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+                _("No watches"), dbg_DAP::LogPaneLogger::LineType::Debug);
     }
 
     for (dbg_DAP::DAPWatchesContainer::iterator it = m_DAP_watches.begin(); it != m_DAP_watches.end(); ++it)
@@ -175,10 +192,30 @@ void DBG_DAP_Watches::CreateStartWatches()
 void DBG_DAP_Watches::UpdateDAPWatches(int updateType)
 // ----------------------------------------------------------------------------
 {
-    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("updating watches"), dbg_DAP::LogPaneLogger::LineType::Debug);
-    CodeBlocksEvent event(cbEVT_DEBUGGER_UPDATED);
-    event.SetInt(updateType);
-    Manager::Get()->ProcessEvent(event);
+    // called from OnVariables() after updates to watches
+
+    if ( updateType == cbDebuggerPlugin::DebugWindows::Watches)
+    {
+        // Update the watch Tooltip if shown on screen // (ph 26/09/25)
+        if (m_pValueToolTipWatch and
+            (Manager::Get()->GetDebuggerManager()->GetInterfaceFactory()->IsValueTooltipShown()) )
+        {
+            //logger.Debug(_T("updating tooltip watch"));
+            Manager::Get()->GetDebuggerManager()->GetInterfaceFactory()->UpdateValueTooltip();
+
+        }
+        else // user watches, not Tooltip watch window
+        {
+            // watches window must be visible, else ignore the request
+            if (not IsWindowReallyShown(Manager::Get()->GetDebuggerManager()->GetWatchesDialog()->GetWindow()))
+               return;
+
+            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("updating watches"), dbg_DAP::LogPaneLogger::LineType::Debug);
+            CodeBlocksEvent event(cbEVT_DEBUGGER_UPDATED);
+            event.SetInt(updateType);
+            Manager::Get()->ProcessEvent(event);
+        }
+    }
 
     // Update the Disassembly window if shown on screen
     wxWindow* pDisassembly = wxFindWindowByName("Disassembly");
@@ -194,7 +231,56 @@ void DBG_DAP_Watches::UpdateDAPWatches(int updateType)
         m_plugin->RequestUpdate(cbDebuggerPlugin::ExamineMemory);
     }
 }
+// ------------------------------------------------------------------
+void DBG_DAP_Watches::RefreshUserWatches(DBG_DAP_CallStack* pDAPCallStack) // (ph 26/12/23)
+// ------------------------------------------------------------------
+{
+    int frame = pDAPCallStack->GetActiveStackFrame();
+    if (frame < 0) return;
 
+    auto pStackFrame = pDAPCallStack->GetStackFrame(frame);
+    auto pXtn = static_cast<const dbg_DAP::cbStackFrameXtn*>(pStackFrame.get());
+    int stackID = pXtn ? pXtn->GetDAPStackId() : 0;
+
+    for (auto& w : m_DAP_watches)
+    {
+        cb::shared_ptr<dbg_DAP::DAPWatch> pWatch =
+            cb::static_pointer_cast<dbg_DAP::DAPWatch>(w);
+        wxString symbol = pWatch->GetSymbol();
+        wxString watchType; pWatch->GetType(watchType);
+        if (watchType.StartsWith(":container")) continue; //skip locals watch container
+
+        m_pDAPClient->EvaluateExpression(symbol, stackID,
+            dap::EvaluateContext::WATCH,
+            [this, pWatch](bool ok, const wxString& result,
+                           const wxString& type, int ref)
+            {
+                if (ok)
+                {
+                    wxString oldValue;
+                    pWatch->GetValue(oldValue);
+                    pWatch->MarkAsChanged(oldValue != result);
+                    pWatch->SetValue(result);
+                    pWatch->SetType(type);
+                    pWatch->SetDAPVariableReference(ref);
+                    // If expanded and ref > 0, request children here.
+                    if (ref and pWatch->IsExpanded())
+                    {
+                        pWatch->RemoveChildren();
+                        pWatch->SetDAPChildVariableRequestSequence(
+                                        m_pDAPClient->GetChildrenVariables(
+                                                pWatch->GetDAPVariableReference(),
+                                                    dap::EvaluateContext::VARIABLES, 0));
+                    }
+                }
+                else
+                {
+                    pWatch->SetValue("<cannot evaluate>");
+                }
+                UpdateDAPWatches(int(cbDebuggerPlugin::DebugWindows::Watches));
+            });
+    }
+}
 // ----------------------------------------------------------------------------
 cb::shared_ptr<cbWatch> DBG_DAP_Watches::AddWatch(const wxString & symbol, cb_unused bool update)
 // ----------------------------------------------------------------------------
@@ -202,6 +288,12 @@ cb::shared_ptr<cbWatch> DBG_DAP_Watches::AddWatch(const wxString & symbol, cb_un
     // Invoked from the cb debugger menu handler
 
     m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format("Add watch for \"%s\"", symbol), dbg_DAP::LogPaneLogger::LineType::Debug);
+
+    // **Debugging**
+    //size_t knt = m_DAP_watches.size();
+    //Manager::Get()->GetLogManager()->DebugLog(
+    //                wxString::Format("Watches Count %zu", knt));
+
     cb::shared_ptr<dbg_DAP::DAPWatch> watch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, symbol, false));
     // check scope variables for symbol
     for (const dap::Variable& var : m_stackdapvariables)
@@ -237,25 +329,15 @@ cb::shared_ptr<cbWatch> DBG_DAP_Watches::AddWatch(const wxString & symbol, cb_un
             if (var.variablesReference > 0)
             {
                 watch->SetHasBeenExpanded(false);
-                watch->SetRangeArray(0, var.variablesReference);
+                //-watch->SetRangeArray(0, var.variablesReference);
                 cbWatch::AddChild(watch, cb::shared_ptr<cbWatch>(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, "updating...", false)));
-            }
-
-            //Sanity check: don't add duplicate watches // (ph 25/04/08)
-            for (dbg_DAP::DAPWatchesContainer::iterator it = m_DAP_watches.begin(); it != m_DAP_watches.end(); ++it)
-            {
-                bool same = (symbol == (*it)->GetSymbol());
-                same &= (watch->GetProject() == (*it)->GetProject());
-                wxString watchType; watch->GetType(watchType);
-                wxString containerType;  (*it)->GetType(containerType);
-                same &= (watchType == containerType);
-                ;//?if (same) return nullptr;
             }
 
             break;
         }
     }
 
+    // add watch to watch container
     m_DAP_watches.push_back(watch);
     return watch;
 }
@@ -290,15 +372,14 @@ cb::shared_ptr<cbWatch> DBG_DAP_Watches::AddWatch(dbg_DAP::DAPWatch* watch, cb_u
     cb::shared_ptr<dbg_DAP::DAPWatch> w(watch);
     m_DAP_watches.push_back(w); // (ph 25/04/02)
 
-    // Do not call if this call was from the cbPlugin interface // (ph 25/04/03)
-    cbWatchesDlg* dialog = Manager::Get()->GetDebuggerManager()->GetWatchesDialog();
-    dialog->AddWatch(w);   // This call adds the watch to the debugger and GUI
-    ExpandWatch(w); // (ph 25/04/17) See if expand will work for updating?
-
-    if (Debugger_State::IsRunning())
-    {
-        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, "Need to wire up watch.", dbg_DAP::LogPaneLogger::LineType::Error);
-    }
+////    // Do not call if this call was from the cbPlugin interface // (ph 25/04/03)
+////    cbWatchesDlg* dialog = Manager::Get()->GetDebuggerManager()->GetWatchesDialog();
+////    dialog->AddWatch(w);   // This call adds the watch to the debugger and GUI
+////
+////    if (Debugger_State::IsRunning())
+////    {
+////        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, "Need to wire up watch.", dbg_DAP::LogPaneLogger::LineType::Error);
+////    }
 
     return w;
 }
@@ -343,7 +424,7 @@ bool DBG_DAP_Watches::HasWatch(cb::shared_ptr<cbWatch> watch)
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_Watches::ShowWatchProperties(cb::shared_ptr<cbWatch> watch)
+void DBG_DAP_Watches::ShowWatchProperties(cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack)
 // ----------------------------------------------------------------------------
 {
     // not supported for child nodes or memory ranges!
@@ -352,18 +433,18 @@ void DBG_DAP_Watches::ShowWatchProperties(cb::shared_ptr<cbWatch> watch)
         return;
     }
 
-    cb::shared_ptr<dbg_DAP::DAPWatch> real_watch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
-    dbg_DAP::EditWatchDlg dlg(real_watch, nullptr);
+    cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
+    dbg_DAP::EditWatchDlg dlg(pDAPWatch, nullptr);
     PlaceWindow(&dlg);
 
     if (dlg.ShowModal() == wxID_OK)
     {
-        DoWatches();
+        DoWatches(pDAPCallStack);
     }
 }
 
 // ----------------------------------------------------------------------------
-bool DBG_DAP_Watches::SetWatchValue(cb::shared_ptr<cbWatch> watch, const wxString & value)
+bool DBG_DAP_Watches::SetWatchValue(cb::shared_ptr<cbWatch> watch, [[maybe_unused]] const wxString & value)
 // ----------------------------------------------------------------------------
 {
     // originarily invoked from watches dlg
@@ -384,10 +465,10 @@ bool DBG_DAP_Watches::SetWatchValue(cb::shared_ptr<cbWatch> watch, const wxStrin
         return false;
     }
 
-    cb::shared_ptr<dbg_DAP::DAPWatch> real_watch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
-    uint64_t variableReference = real_watch->GetDAPVariableReference();
+    cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
+    uint64_t variableReference = pDAPWatch->GetDAPVariableReference();
     wxUnusedVar(variableReference);
-    //    AddStringCommand("-var-assign " + real_watch->GetID() + " " + value);
+    //    AddStringCommand("-var-assign " + pDAPWatch->GetID() + " " + value);
     //    m_actions.Add(new dbg_DAP::DAPWatchSetValueAction(*it, static_cast<dbg_DAP::DAPWatch*>(watch), value, m_pLogger));
     //    dbg_DAP::Action * update_action = new dbg_DAP::DAPWatchesUpdateAction(m_watches, m_pLogger);
     //    update_action->SetWaitPrevious(true);
@@ -412,15 +493,87 @@ void DBG_DAP_Watches::ExpandWatch(cb::shared_ptr<cbWatch> watch)
 
     if (it != m_DAP_watches.end())
     {
-        cb::shared_ptr<dbg_DAP::DAPWatch> real_watch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
+        cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
 
-        if (not real_watch->HasBeenExpanded())
+        if (not pDAPWatch->HasBeenExpanded())
         {
-            real_watch->RemoveChildren();
-            real_watch->SetDAPChildVariableRequestSequence(m_pDAPClient->GetChildrenVariables(real_watch->GetDAPVariableReference(), dap::EvaluateContext::VARIABLES, 0));
+            //GetDapChildrenVariables will cause an OnVariable() DAP event
+            // and OnVariablesCheck() will update the watch tree.
+            pDAPWatch->RemoveChildren();
+            pDAPWatch->SetDAPChildVariableRequestSequence(
+                            m_pDAPClient->GetChildrenVariables(
+                                    pDAPWatch->GetDAPVariableReference(),
+                                        dap::EvaluateContext::VARIABLES, 0));
         }
     }
 }
+//// ----------------------------------------------------------------------------
+//void DBG_DAP_Watches::ExpandWatch(cb::shared_ptr<cbWatch> watch) // (ph 26/09/26)
+//// ----------------------------------------------------------------------------
+//{
+//    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+//        wxEmptyString, dbg_DAP::LogPaneLogger::LineType::Debug);
+//
+//    if (!Debugger_State::IsStopped() ||
+//        !Debugger_State::IsRunning())
+//    {
+//        return;
+//    }
+//
+//    cb::shared_ptr<cbWatch> rootWatch = cbGetRootWatch(watch);
+//
+//    const auto rootIt = std::find(m_DAP_watches.begin(), m_DAP_watches.end(), rootWatch);
+//
+//    if (rootIt == m_DAP_watches.end())
+//        return;
+//
+//    cb::shared_ptr<dbg_DAP::DAPWatch> realWatch =
+//        cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
+//
+//    if (!realWatch)
+//        return;
+//
+//    if (realWatch->HasBeenExpanded())
+//        return;
+//
+//    const int variablesReference =
+//        realWatch->GetDAPVariableReference();
+//
+//    if (variablesReference <= 0)
+//        return;
+//
+//    /*
+//     * This removes the temporary "Updating..." child. If the adapter
+//     * returns no variables, it remains empty; if it returns children,
+//     * OnVariablesCheck() inserts those children.
+//     */
+//    int idx = realWatch->FindChildIndex("...") ; //remove fake "updating..." child
+//    if (idx > -1) realWatch->RemoveChild(idx);
+//
+//    // This issues a request for variables which are returned in OnVariables()
+//    const int requestSeq =
+//        m_pDAPClient->GetChildrenVariables(
+//            variablesReference,
+//            dap::EvaluateContext::VARIABLES,
+//            0);
+//
+//    realWatch->SetDAPChildVariableRequestSequence(requestSeq);
+//
+//#ifdef DAP_DEBUG_ENABLE
+//    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+//        wxString::Format(_("Expand '%s': variablesReference=%d, request #%d"),
+//                    realWatch->GetSymbol(),
+//                    variablesReference,
+//                    requestSeq),
+//        dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+//#endif
+    // Do not issue tooltip updates now, wait for OnVariables() event
+    // to update the watches.
+////    The Tooltip update is done at the end of OnVariablesCheck();
+////    wxCommandEvent evt(wxEVT_MENU, ShowUpdatedTooltipEventID);
+////    evt.SetString(GET_WATCHES_FUNCTION_ID(UpdateDapWatches));
+////    OnInitTooltipWatchDone(evt);
+//}
 
 // ----------------------------------------------------------------------------
 void DBG_DAP_Watches::CollapseWatch(cb::shared_ptr<cbWatch> watch)
@@ -440,40 +593,58 @@ void DBG_DAP_Watches::CollapseWatch(cb::shared_ptr<cbWatch> watch)
 
     if (it != m_DAP_watches.end())
     {
-        cb::shared_ptr<dbg_DAP::DAPWatch> real_watch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
+        cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
 
-        if (real_watch->HasBeenExpanded() && real_watch->DeleteOnCollapse())
+        if (pDAPWatch->HasBeenExpanded() && pDAPWatch->DeleteOnCollapse())
         {
-            // m_actions.Add(new dbg_DAP::DAPWatchCollapseAction(*it, real_watch, m_watches, m_pLogger));
+            // m_actions.Add(new dbg_DAP::DAPWatchCollapseAction(*it, pDAPWatch, m_watches, m_pLogger));
             asm("nop"); /**Debugging**/
         }
     }
 }
 // ----------------------------------------------------------------------------
-void DBG_DAP_Watches::UpdateWatch(cb_unused cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack)
+bool DBG_DAP_Watches::UpdateSymbolWatch(cb_unused cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack, wxRect rect)
 // ----------------------------------------------------------------------------
 {
     // Invoked from the cbPlugin interface or watchesdlg::OnMenuUpdate()
+
+    if (not Debugger_State::IsRunning())
+        return false;
+
 
     //-Done- m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Functionality supported"), dbg_DAP::LogPaneLogger::LineType::Error);
     dbg_DAP::DAPWatchesContainer::iterator it = std::find(m_DAP_watches.begin(), m_DAP_watches.end(), watch);
 
     if (it == m_DAP_watches.end())
     {
-        return;
+        return false;
     }
 
-    if (Debugger_State::IsRunning())
+    cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
+    m_pValueSymbolWatch = pDAPWatch;
+    //-pDAPWatch->SetRect(rect);
+
+    if (pDAPWatch)
     {
-        //  For DAP, use VariablesRequest //(ph 2024/11/01)
-        cb::shared_ptr<dbg_DAP::DAPWatch> real_watch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
-        //GetVariableInfo will issue the DAP variablesRequest to the Dap client
-        m_pDAPClient->GetVariableInfo(real_watch->GetDAPChildVariableRequestSequence());
-        EvaluateWatchWithCallback(real_watch, pDAPCallStack);
+        // Evaluate the watch to get its DAP variableReference
+        EvaluateSymbolWatchWithCallback(pDAPWatch, pDAPCallStack, rect); // (ph 25/04/06)
+        PushCallback(GET_WATCHES_FUNCTION_ID(OnUpdateSymbolEvaluateDone));
+        if (not pDAPWatch->GetDAPVariableReference())
+        {
+            // Have to wait for the DAP event to occur
+            return false;
+        }
+
+        // Get the DAP child variables for this symbol
+        // Use the above MakeCallback for OnUpdateSymbolEvaluateDone
+        DispatchNextCallback();
     }
+
+    return true; // causes a callback from OnVariablesCheck()
 }
 // ----------------------------------------------------------------------------
-void DBG_DAP_Watches::EvaluateWatchWithCallback(cb::shared_ptr<dbg_DAP::DAPWatch> real_watch, DBG_DAP_CallStack* pDAPCallStack) // (ph 25/04/06)
+void DBG_DAP_Watches::EvaluateSymbolWatchWithCallback(cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch,
+                                        DBG_DAP_CallStack* pDAPCallStack, wxRect rect) // (ph 25/04/06)
 // ----------------------------------------------------------------------------
 {
     // Evaluate watch text
@@ -486,22 +657,28 @@ void DBG_DAP_Watches::EvaluateWatchWithCallback(cb::shared_ptr<dbg_DAP::DAPWatch
     int stackID = 0;
     if (pXtn)
         stackID = pXtn->GetDAPStackId();
-    wxString token = real_watch->GetSymbol();
+    wxString token = pDAPWatch->GetSymbol();
+
     m_pDAPClient->EvaluateExpression(
         token, stackID, dap::EvaluateContext::WATCH,
-        [this, token, real_watch](bool success, const wxString& result, const wxString& type, int variablesReference) {
-            EvaluateWatchCallback(success, result, type, variablesReference, token, real_watch);
+        [this, token, pDAPWatch, rect](bool success, const wxString& result, const wxString& type, int variablesReference) {
+            EvaluateSymbolWatchCallback(success, result, type, variablesReference, token, pDAPWatch, rect);
         }
     );
 }
 // ----------------------------------------------------------------------------
-void DBG_DAP_Watches::EvaluateWatchCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text, cb::shared_ptr<dbg_DAP::DAPWatch> real_watch)
+void DBG_DAP_Watches::EvaluateSymbolWatchCallback(bool success, const wxString& result,
+                        const wxString& type, int variablesReference,
+                        const wxString& text, cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch,
+                        [[maybe_unused]] wxRect rect)
 // ----------------------------------------------------------------------------
 {
-    // Shows result of EvaluateWatchWithCallback() for watch text/token
+    // Shows result of EvaluateExpression(symbol) for watch
+    // This function was called back afer DAP responds to the evaluate
 
     wxString output;
-    if (!success) {
+    if (!success)
+    {
         output << "ERROR: failed to evaluate expression: `" << text << "`";
         // AddLog(output);
         Manager::Get()->GetLogManager()->DebugLogError(output);
@@ -512,41 +689,293 @@ void DBG_DAP_Watches::EvaluateWatchCallback(bool success, const wxString& result
     Manager::Get()->GetLogManager()->DebugLog(output);
 
     //-cb::shared_ptr<dbg_DAP::DAPWatch> pWatch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, text, true,true));
-    real_watch->SetValue(result);
-    real_watch->SetType(type);
-    // Display watches. disassembly, memory
-    UpdateDAPWatches(int(cbDebuggerPlugin::DebugWindows::Watches));
-}
+    pDAPWatch->SetValue(result);
+    pDAPWatch->SetType(type);
+    pDAPWatch->SetForTooltip(false);
+    pDAPWatch->SetDAPVariableReference(variablesReference);
 
+    DispatchNextCallback();
+}
 // ----------------------------------------------------------------------------
-void DBG_DAP_Watches::DoWatches()
+bool DBG_DAP_Watches::InitializeTooltipWatch(cb_unused cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack, wxRect rect)
 // ----------------------------------------------------------------------------
 {
+    // Invoked from the cbPlugin interface or watchesdlg::OnMenuUpdate()
+
     if (not Debugger_State::IsRunning())
+        return false;
+
+
+    //-Done- m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Functionality supported"), dbg_DAP::LogPaneLogger::LineType::Error);
+    dbg_DAP::DAPWatchesContainer::iterator it = std::find(m_DAP_watches.begin(), m_DAP_watches.end(), watch);
+
+    if (it == m_DAP_watches.end())
     {
+        return false;
+    }
+
+    cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(watch);
+    m_pValueToolTipWatch = pDAPWatch;
+    pDAPWatch->SetRect(rect);
+
+    if (pDAPWatch)
+    {
+        // Evaluate the watch to get its DAP variableReference
+        EvaluateTooltipWatchWithCallback(pDAPWatch, pDAPCallStack, rect); // (ph 25/04/06)
+        // control will return to EvaluateTooltipWatchCallback()
+        // after DAP executes the Expression() statement in
+        // EvalueateToolTipWatchWithCallback();
+    }
+
+    // The return here is made before EvaluateTooltipWatchCallback()
+    // obtains control.
+    return true;
+}
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::EvaluateTooltipWatchWithCallback(cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch,
+                                        DBG_DAP_CallStack* pDAPCallStack, wxRect rect) // (ph 25/04/06)
+// ----------------------------------------------------------------------------
+{
+    // Issue an Evaluate() to get the watch variableReference
+
+    int activeStackFrame = pDAPCallStack->GetActiveStackFrame();
+    if (activeStackFrame < 0) return; //(ph 2025/01/26)
+
+    cbStackFrame::ConstPointer pStackFrame = pDAPCallStack->GetStackFrame(activeStackFrame);
+    const dbg_DAP::cbStackFrameXtn* pXtn = static_cast<const dbg_DAP::cbStackFrameXtn*>(pStackFrame.get());
+    int stackID = 0;
+    if (pXtn)
+        stackID = pXtn->GetDAPStackId();
+    wxString token = pDAPWatch->GetSymbol();
+    //2:
+    m_pDAPClient->EvaluateExpression(
+        token, stackID, dap::EvaluateContext::WATCH,
+        [this, token, pDAPWatch, rect](bool success, const wxString& result, const wxString& type, int variablesReference) {
+            EvaluateTooltipWatchCallback(success, result, type, variablesReference, token, pDAPWatch, rect);
+        }
+    );
+}
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::EvaluateTooltipWatchCallback(bool success, const wxString& result,
+                        const wxString& type, int variablesReference,
+                        const wxString& text, cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch,
+                        [[maybe_unused]] wxRect rect)
+// ----------------------------------------------------------------------------
+{
+    // Shows result of EvaluateWatchWithCallback() for watch text/token
+    // The Evaluate() expression response is now available
+    // We're only trying to find out if there will be any children,
+    // not yet insert them to the watch tree. Expand() will do that.
+
+    wxString output;
+    if (not success)
+    {
+        output << "ERROR: failed to evaluate expression: `" << text << "`";
+        // AddLog(output);
+        Manager::Get()->GetLogManager()->DebugLogError(output);
         return;
     }
 
-    dbg_DAP::DebuggerConfiguration & config = GetActiveConfigEx();
-    bool bWatchFuncLocalsArgs = config.GetFlag(dbg_DAP::DebuggerConfiguration::WatchFuncLocalsArgs);
+    output << text << " = " << result << " [" << type << "]. variablesReference: " << variablesReference;
+    // AddLog(output);
+    Manager::Get()->GetLogManager()->DebugLog(output);
 
-    if (bWatchFuncLocalsArgs)
+    //-cb::shared_ptr<dbg_DAP::DAPWatch> pWatch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, text, true,true));
+    pDAPWatch->SetValue(result);
+    pDAPWatch->SetType(type);
+    pDAPWatch->SetForTooltip(true);
+    pDAPWatch->SetDAPVariableReference(variablesReference);
+
+    // Get the DAP child variables for this symbol
+    if (not m_pValueToolTipWatch)
+        return;
+
+    //-if (m_pValueToolTipWatch->GetDAPVariableReference())
+    // update vars with no children (no variableReference) also // (ph 26/10/08)
     {
-        if (m_WatchLocalsandArgs == nullptr)
+
+        // Set a callback for after the child variables have been parsed
+        // by OnVariables() DAP event.
+        // ----------------------------------------------------------
+        PushCallback(GET_WATCHES_FUNCTION_ID(OnInitTooltipWatchDone));
+        // ----------------------------------------------------------
+        // This will replace the parent variables with child variables
+        // and invoke OnInitTooltipWatchDone()
+        int request_seq =
+            GetChildrenVariablesReqSeq(m_pValueToolTipWatch->GetDAPVariableReference());
+        if (request_seq)
+            m_pValueToolTipWatch->SetDAPChildVariableRequestSequence(request_seq);
+    }
+    return; // causes a callback from OnVariablesCheck()
+
+}
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::OnInitTooltipWatchDone(wxCommandEvent& dapEvent) // (ph 26/10/02)
+// ----------------------------------------------------------------------------
+{
+    // Received event after OnVariables() parsed the children variables
+    // But here we're only interested that children exit.
+    // We don't tack the children onto the parent yet, Expand() does that.
+    // Fill in the tooltip watch parent and query for children
+
+    if ( (not (__func__ == dapEvent.GetString())) or (not m_pValueToolTipWatch))
+    {
+        dapEvent.Skip();
+        return;
+    }
+    //-Done- m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Functionality supported"), dbg_DAP::LogPaneLogger::LineType::Error);
+    dbg_DAP::DAPWatchesContainer::iterator it = std::find(m_DAP_watches.begin(), m_DAP_watches.end(), m_pValueToolTipWatch);
+
+    if (it == m_DAP_watches.end())
+        return;
+
+    if (Debugger_State::IsRunning())
+    {
+        //  For DAP, use VariablesRequest //(ph 2024/11/01)
+        cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(m_pValueToolTipWatch);
+
+        if (not m_stackdapvariables.size())
         {
-            m_WatchLocalsandArgs = cb::shared_ptr<dbg_DAP::DAPWatch>(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, "Function locals and arguments", false));
-            m_WatchLocalsandArgs->Expand(true);
-            m_WatchLocalsandArgs->MarkAsChanged(false);
-            cbWatchesDlg * watchesDialog = Manager::Get()->GetDebuggerManager()->GetWatchesDialog();
-            watchesDialog->AddSpecialWatch(m_WatchLocalsandArgs, true);
+            // There will be no children, the variables stack is empty
+            pDAPWatch->RemoveChildren();
+            pDAPWatch->SetHasBeenExpanded(false);
         }
+        else // add a place holder for future expansion of child vars
+        {
+            pDAPWatch->RemoveChildren();
+            pDAPWatch->SetHasBeenExpanded(false);
+            AppendNullChild(pDAPWatch);
+        }
+
+        if (pDAPWatch and pDAPWatch->GetForTooltip())
+        {
+            bool shown = Manager::Get()->GetDebuggerManager()->GetInterfaceFactory()->ShowValueTooltip(pDAPWatch, pDAPWatch->GetRect());
+            if (not shown)
+            {
+               Manager::Get()->GetDebuggerManager()->GetActiveDebugger()->DeleteWatch(pDAPWatch);
+               m_pValueToolTipWatch = nullptr;
+            }
+
+            return;
+        }
+
+    }
+}
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::OnUpdateSymbolEvaluateDone(wxCommandEvent& dapEvent)
+// ----------------------------------------------------------------------------
+{
+    if ( not (__func__ == dapEvent.GetString()) )
+    {
+        dapEvent.Skip();
+        return;
     }
 
-    //- m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, "Need to wire up DoWatches.", dbg_DAP::LogPaneLogger::LineType::Error);
-    // Update watches now
-    CodeBlocksEvent event(cbEVT_DEBUGGER_UPDATED);
-    event.SetInt(int(cbDebuggerPlugin::DebugWindows::Watches));
-    Manager::Get()->ProcessEvent(event);
+    // Get the DAP child variables for this symbol
+    if (not m_pValueSymbolWatch)
+        return;
+
+
+    //-if (m_pValueSymbolWatch->GetDAPVariableReference())
+    // Allow update for non-child vars also // (ph 26/10/08)
+    {
+        // ------------------------------------------------------------------
+        PushCallback(GET_WATCHES_FUNCTION_ID(OnUpdateSymbolWatchDone));
+        // ------------------------------------------------------------------
+        // This will clobber the parent variables with any child variables
+        // and invoke OnInitTooltipWatchDone()
+        int request_seq =
+            GetChildrenVariablesReqSeq(m_pValueSymbolWatch->GetDAPVariableReference());
+        if (request_seq)
+            m_pValueSymbolWatch->SetDAPChildVariableRequestSequence(request_seq);
+    }
+    return; // causes a callback from OnVariablesCheck()
+
+}
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::OnUpdateSymbolWatchDone(wxCommandEvent& dapEvent) // (ph 26/10/02)
+// ----------------------------------------------------------------------------
+{
+    // Received event for children variables
+    // Fill in the tooltip watch parent and query for children
+
+    if ( (not (__func__ == dapEvent.GetString())) or (not m_pValueSymbolWatch))
+    {
+        //wxString whoisit = dapEvent.GetString(); // **Debugging**
+        dapEvent.Skip();
+        return;
+    }
+    //-Done- m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Functionality supported"), dbg_DAP::LogPaneLogger::LineType::Error);
+    dbg_DAP::DAPWatchesContainer::iterator it = std::find(m_DAP_watches.begin(), m_DAP_watches.end(), m_pValueSymbolWatch);
+
+    if (it == m_DAP_watches.end())
+        return;
+
+    if (Debugger_State::IsRunning())
+    {
+        //  For DAP, use VariablesRequest //(ph 2024/11/01)
+        cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(m_pValueSymbolWatch);
+        if (not m_stackdapvariables.size())
+        {
+            // There will be no children
+            pDAPWatch->RemoveChildren();
+            pDAPWatch->SetHasBeenExpanded(false);
+        }
+        else
+        {
+            pDAPWatch->RemoveChildren();
+            AppendNullChild(pDAPWatch);
+            pDAPWatch->SetHasBeenExpanded(false);
+        }
+
+        if (pDAPWatch and pDAPWatch->GetForTooltip())
+        {
+            bool shown = Manager::Get()->GetDebuggerManager()->GetInterfaceFactory()->ShowValueTooltip(pDAPWatch, pDAPWatch->GetRect());
+            if (not shown)
+            {
+                Manager::Get()->GetDebuggerManager()->GetActiveDebugger()->DeleteWatch(pDAPWatch);
+            }
+
+            m_pValueSymbolWatch = nullptr;
+
+            return;
+        }
+
+    }
+}
+
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::DoWatches(DBG_DAP_CallStack* pDAPCallStack)
+// ----------------------------------------------------------------------------
+{
+    if (not Debugger_State::IsRunning())
+        return;
+
+    RefreshUserWatches(pDAPCallStack); // (ph 26/12/23)
+
+    dbg_DAP::DebuggerConfiguration& config = GetActiveConfigEx();
+    //-unused- cbProject* pProject = Manager::Get()->GetProjectManager()->GetActiveProject();
+    bool bWatchFuncLocalsArgs = config.GetFlag(dbg_DAP::DebuggerConfiguration::WatchFuncLocalsArgs);
+
+    if (not bWatchFuncLocalsArgs) return;  //watches not enabled
+    // watches window must be visible, else ignore the request
+    if (not IsWindowReallyShown(Manager::Get()->GetDebuggerManager()->GetWatchesDialog()->GetWindow()))
+       return;
+
+    if (not m_WatchLocalsandArgs)
+    {
+        // This is an initialization call
+        m_WatchLocalsandArgs = cb::shared_ptr<dbg_DAP::DAPWatch>(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, "Function locals and arguments", false));
+        m_WatchLocalsandArgs->Expand(true);
+        m_WatchLocalsandArgs->MarkAsChanged(false);
+        cbWatchesDlg * watchesDialog = Manager::Get()->GetDebuggerManager()->GetWatchesDialog();
+        watchesDialog->AddSpecialWatch(m_WatchLocalsandArgs, true);
+        // (ph 26/12/20)
+        m_WatchLocalsandArgs->SetType(":container:");
+        m_DAP_watches.push_back(m_WatchLocalsandArgs);// now is child of m_DAP_watches
+
+        return; // This was an initialization call
+    }
 }
 
 // "================================================================================================"
@@ -559,7 +988,7 @@ void DBG_DAP_Watches::DoWatches()
 // "================================================================================================"
 
 // ----------------------------------------------------------------------------
-cb::shared_ptr<cbWatch> DBG_DAP_Watches::AddMemoryRange(uint64_t llAddress, uint64_t llSize, const wxString & symbol, bool update)
+cb::shared_ptr<cbWatch> DBG_DAP_Watches::AddMemoryRange(uint64_t llAddress, uint64_t llSize, const wxString & symbol, [[maybe_unused]] bool update)
 // ----------------------------------------------------------------------------
 {
     /// No calls or interface exists for AddMemoryRange in either cdb/gdb or debuggerMI //(ph 2024/11/02)
@@ -607,8 +1036,12 @@ bool DBG_DAP_Watches::IsMemoryRangeWatch(const cb::shared_ptr<cbWatch> & watch)
 // "                                                                                                "
 // "================================================================================================"
 
-void DBG_DAP_Watches::DAPDebuggerResetData(dbg_DAP::ResetDataType bClearAllData)
+void DBG_DAP_Watches::DAPDebuggerResetData([[maybe_unused]] dbg_DAP::ResetDataType bClearAllData)
 {
+    m_LocalsRequestSeq = 0;
+    m_RegisterRequestSeqs.clear();
+    m_RequestedGPRegs  = false;
+    m_RequestedFloats  = false;
 }
 
 // "================================================================================================"
@@ -699,6 +1132,12 @@ bool DBG_DAP_Watches::SaveStateToFile(cbProject * pProject)
 bool DBG_DAP_Watches::LoadStateFromFile(cbProject * pProject)
 // ----------------------------------------------------------------------------
 {
+    ///#warning LoadStateFromFile() disabled
+    /// FIXME (ph#): concatenating watches rather than replaceing them? // (ph 26/12/23)
+    // This function is pushing massive fake watches onto m_DAP_watches
+    return false;
+
+
     if (not pProject) return false;
 
     wxString projectFilename = pProject->GetFilename();
@@ -828,8 +1267,8 @@ void DBG_DAP_Watches::OnScopes(DAPEvent & event)
         for (const dap::Scope & scope : resp->scopes)
         {
             if (
-                //(scope.name.IsSameAs("Locals", false) /* &&  scope.presentationHint.IsSameAs("Locals", false) */)
-                //||
+                (scope.name.IsSameAs("Locals", false) /* &&  scope.presentationHint.IsSameAs("Locals", false) */)
+                ||
                 (scope.name.IsSameAs("Globals", false))
                 ||
                 (scope.name.IsSameAs("Registers", false) /*&&  scope.presentationHint.IsSameAs("Registers", false)*/)
@@ -847,7 +1286,21 @@ void DBG_DAP_Watches::OnScopes(DAPEvent & event)
                         m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Requesting Register values."), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
 
                         // Use the variablesReference from the "Registers" scope to request the actual register values
-                        m_pDAPClient->GetChildrenVariables(scope.variablesReference, dap::EvaluateContext::VARIABLES, 0);
+                        m_RegistersRequestSeq = m_pDAPClient->GetChildrenVariables(scope.variablesReference, dap::EvaluateContext::VARIABLES, 0);
+                    }
+                }
+                if (scope.name.IsSameAs("Locals", /*matchCase*/false)) // (ph 26/12/20)
+                {
+                    // If the window is not shown, no need to ask for "CPU Registers"
+                    // FYI: Do not use IsWindowIsReallyShown(). It reports false on first showing.
+                    wxWindow* pWindow = Manager::Get()->GetDebuggerManager()->GetWatchesDialog()->GetWindow();
+                    if (pWindow and pWindow->IsShownOnScreen())
+                    {
+                        // Log the fact that we're requesting the register values
+                        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Requesting Locals values."), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+
+                        // Use the variablesReference from the "Registers" scope to request the actual register values
+                        m_LocalsRequestSeq = m_pDAPClient->GetChildrenVariables(scope.variablesReference, dap::EvaluateContext::VARIABLES, 0);
                     }
                 }
             }
@@ -859,290 +1312,445 @@ void DBG_DAP_Watches::OnScopes(DAPEvent & event)
         }
     }
 }
+// ------------------------------------------------------------------
+cb::shared_ptr<dbg_DAP::DAPWatch> DBG_DAP_Watches::MakeWatchFromVariable(
+                        const wxString& displayName, const dap::Variable& var) // (ph 26/12/21)
+// ------------------------------------------------------------------
+{
+    cb::shared_ptr<dbg_DAP::DAPWatch> w(
+        new dbg_DAP::DAPWatch(m_pProject, m_pLogger, displayName, false));
 
+    w->SetValue(var.value.empty() ? wxString("\"\"") : wxString(var.value));
+    w->SetDAPVariableReference(var.variablesReference);
+    w->SetType(var.type);
+    w->MarkAsChanged(false);    // (ph 26/12/21)
+
+    if (var.variablesReference > 0)
+    {
+        w->SetHasBeenExpanded(false);
+        AppendNullChild(w);          // this placeholder makes the '>' appear
+    }
+    else
+        w->SetHasBeenExpanded(true);
+
+    return w;
+}
 // ----------------------------------------------------------------------------
-bool DBG_DAP_Watches::AddWatchChildByRequestSequence(cb::shared_ptr<dbg_DAP::DAPWatch> pWatch, int requestSeq, const dap::Variable & var)
+bool DBG_DAP_Watches::AddWatchChildByRequestSequence(
+                        cb::shared_ptr<dbg_DAP::DAPWatch> pWatch,
+                        int requestSeq,
+                        const dap::Variable& var)
 // ----------------------------------------------------------------------------
 {
-    if (pWatch->GetDAPChildVariableRequestSequence() == requestSeq)
+    if ((not pWatch) ||
+            pWatch->GetDAPChildVariableRequestSequence() != requestSeq)
     {
-#ifdef DAP_DEBUG_ENABLE
-        wxString attributes = wxEmptyString;
+        return false;
+    }
 
-        for (const auto & attrib : var.presentationHint.attributes)
-        {
-            attributes += " " + attrib;
-        }
+    // Keep the received protocol name (var.name) unchanged.
+    // This fallback provides a UI label for an empty var.name, not an evaluatable expression.
+    wxString displayName = var.name;
 
-        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__,
-                                 __LINE__,
-                                 wxString::Format(_("Child found for request #%d   Var: %s  (%d) = %s , Type: %s, Hint: kind: %s , attributes %s , visibility: %s "),
-                                                  requestSeq,
-                                                  var.name,
-                                                  var.variablesReference,
-                                                  var.value,
-                                                  var.type,
-                                                  var.presentationHint.kind,
-                                                  attributes,
-                                                  var.presentationHint.visibility
-                                                 ),
-                                 dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-#endif
-        if (var.name.empty())
-        {
-            // DAP is returning a child item with an empty name which asserts when appending to watches window
-            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Attempt to add unnamed watch child; setting to 'anonymous'"), dbg_DAP::LogPaneLogger::LineType::Error);
-            const_cast<dap::Variable &>(var).name = "anonymous";
-        }
+    if (displayName.empty())
+    {
+        const wxString type = var.type;
 
-        cb::shared_ptr<dbg_DAP::DAPWatch> childWatch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, var.name, false));
-        childWatch->SetValue(var.value);
-        childWatch->SetDAPVariableReference(var.variablesReference);
-        childWatch->SetType(var.type);
+        if (type.Find("anonymous union") != wxNOT_FOUND)
+            displayName = "<anonymous union>";
+        else if (type.Find("anonymous struct") != wxNOT_FOUND)
+            displayName = "<anonymous struct>";
+        else
+            displayName = "<anonymous>";
 
-        if (var.variablesReference > 0)
-        {
-            childWatch->SetHasBeenExpanded(false);
-            childWatch->SetRangeArray(0, var.variablesReference);
-            cbWatch::AddChild(childWatch, cb::shared_ptr<cbWatch>(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, "updating...", false)));
-        }
+        #ifdef DAP_DEBUG_ENABLE
+        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+            wxString::Format(
+                        _("Unnamed watch child; set to display as %s "
+                          "(variablesReference %d, type %s)"),
+                        displayName,
+                        var.variablesReference,
+                        type),
+                    dbg_DAP::LogPaneLogger::LineType::Debug);
+        #endif
+    }
 
-        cbWatch::AddChild(pWatch, childWatch);
-        return true;
+    #ifdef DAP_DEBUG_ENABLE
+    wxString attributes;
+
+    for (const auto& attrib : var.presentationHint.attributes)
+        attributes += " " + attrib;
+
+    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+        wxString::Format(
+            _("Child found for request #%d   Var: %s  (%d) = %s , "
+              "Type: %s, Hint: kind: %s , attributes %s , visibility: %s "),
+            requestSeq,
+            displayName,
+            var.variablesReference,
+            var.value,
+            var.type,
+            var.presentationHint.kind,
+            attributes,
+            var.presentationHint.visibility),
+        dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+    #endif
+
+    cb::shared_ptr<dbg_DAP::DAPWatch> childWatch(
+        new dbg_DAP::DAPWatch(m_pProject, m_pLogger, displayName, false));
+
+    childWatch->SetValue(var.value);
+    childWatch->SetDAPVariableReference(var.variablesReference);
+    childWatch->SetType(var.type);
+
+    if (var.variablesReference > 0)
+    {
+        childWatch->SetHasBeenExpanded(false);
+        AppendNullChild(childWatch);
     }
     else
     {
-        if (pWatch->GetChildCount() > 0)
+        // A leaf has no pending child expansion.
+        childWatch->SetHasBeenExpanded(true);
+    }
+
+    cbWatch::AddChild(pWatch, childWatch);
+    return true;
+}
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::OnVariables(DAPEvent& event)
+// ----------------------------------------------------------------------------
+{
+    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+        _("Received event"),
+        dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+
+    dap::VariablesResponse* resp =
+        event.GetDapResponse()->As<dap::VariablesResponse>();
+
+    if (!resp)
+        return;
+
+    // Classify the whole response once, before the per-variable loop
+    const bool isLocalsResponse =
+        (m_LocalsRequestSeq != 0) && (resp->request_seq == m_LocalsRequestSeq);
+
+    // FIX: registers are identified by the request that asked for them,
+    // not by the sticky m_Requested* flags.
+    const bool isRegisterResponse =
+        m_RegisterRequestSeqs.count(resp->request_seq) > 0;
+
+    std::vector<dap::Variable>       localVariables;     // FIX: keeps order and variablesReference
+    std::map<wxString, wxString>     cpuRegisterData;
+    std::map<wxString, wxString>     cpuRegisterInterpreted;
+
+    m_stackdapvariables.clear();
+
+    for (const dap::Variable& var : resp->variables)
+    {
+        const wxString value =
+            var.value.empty() ? "\"\"" : var.value;
+
+        // FIX: classify from this variable and this response only
+        const bool isRegister =
+            isRegisterResponse ||
+            var.name.EndsWith("Registers") ||
+            var.presentationHint.kind == "register";
+
+        if (isRegister)
         {
-            int childcount = pWatch->GetChildCount();
+            const wxString button =
+                var.variablesReference > 0 ? "> " : "  ";
 
-            for (int child = 0; child < childcount; ++child)
+            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+                wxString::Format(
+                    _("Var: %s  (%d) %s = %s , Type: %s, "
+                      "Hint: kind: %s , attributes %s , visibility: %s "),
+                    button,
+                    var.variablesReference,
+                    var.name,
+                    value,
+                    var.type,
+                    var.presentationHint.kind,
+                    wxEmptyString,
+                    var.presentationHint.visibility),
+                dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+
+            // Category nodes: ask for their children once per stopped state.
+            // The flags now only guard against duplicate requests.
+            if (var.name == "General Purpose Registers" && not m_RequestedGPRegs)
             {
-                cb::shared_ptr<dbg_DAP::DAPWatch> cWatch = cb::static_pointer_cast<dbg_DAP::DAPWatch>(pWatch->GetChild(child));
+                m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+                    wxString::Format(
+                        _("Requesting values for %s with variablesReference %d."),
+                        var.name, var.variablesReference),
+                    dbg_DAP::LogPaneLogger::LineType::UserDisplay);
 
-                if (var.name.empty())
-                {
-                    // DAP is returning a child item with an empty name which asserts when appending to watches window
-                    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Attempt to add unnamed watch child; setting to 'anonymous'"), dbg_DAP::LogPaneLogger::LineType::Error);
-                    const_cast<dap::Variable &>(var).name = "anonymous";
-                }
+                const int seq = m_pDAPClient->GetChildrenVariables(
+                    var.variablesReference,
+                    dap::EvaluateContext::VARIABLES,
+                    0);
 
-                if (AddWatchChildByRequestSequence(cWatch, requestSeq, var))
-                {
-                    return true;
-                }
+                m_RegisterRequestSeqs.insert(seq);
+                m_RequestedGPRegs = true;
+            }
+            else if (var.name == "Floating Point Registers" && not m_RequestedFloats)
+            {
+                m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+                    wxString::Format(
+                        _("Requesting values for %s with variablesReference %d."),
+                        var.name, var.variablesReference),
+                    dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+
+                const int seq = m_pDAPClient->GetChildrenVariables(
+                    var.variablesReference,
+                    dap::EvaluateContext::VARIABLES,
+                    0);
+
+                m_RegisterRequestSeqs.insert(seq);
+                m_RequestedFloats = true;
+            }
+
+            // Category nodes may have an empty value; only real values are shown.
+            // Note: 'value' is never empty here (empty becomes "\"\""), so test var.value.
+            if (not var.value.empty())                  // FIX: test the original value
+            {
+                wxString restOfString;
+                wxString valueString = dbg_DAP::ExtractRegisterHexData(value, restOfString);
+                cpuRegisterData[var.name]        = valueString;
+                cpuRegisterInterpreted[var.name] = restOfString;
             }
         }
+        else if (isLocalsResponse)
+        {
+            localVariables.push_back(var);  // keep the whole variable for change c0mparison
+        }
+        // Otherwise this is a Globals response or a watch expansion;
+        // OnVariablesCheck() handles it.
 
-        return false;
+        #ifdef DAP_DEBUG_ENABLE
+        {
+            const wxString button =
+                var.variablesReference > 0 ? "> " : "  ";
+
+            wxString attributes;
+            for (const auto& attrib : var.presentationHint.attributes)
+                attributes += " " + attrib;
+
+            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+                wxString::Format(
+                    _("Var: %s  (%d) %s = %s , Type: %s, "
+                      "Hint: kind: %s , attributes %s , visibility: %s "),
+                    button,
+                    var.variablesReference,
+                    var.name,
+                    value,
+                    var.type,
+                    var.presentationHint.kind,
+                    attributes,
+                    var.presentationHint.visibility),
+                dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+        }
+        #endif
     }
+
+    // Logging only
+    for (const dap::Variable& v : localVariables)
+    {
+        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+            wxString::Format(_("LocalVar: %s = %s"), v.name, v.value),
+            dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+    }
+
+    for (const auto& regVar : cpuRegisterData)
+    {
+        m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+            wxString::Format(_("RegVar: %s = %s"), regVar.first, regVar.second),
+            dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+    }
+
+    // Must run for every response, including an empty variables array.
+    // Resolves the requesting watch and clears "Updating..." / false '>' arrows.
+    OnVariablesCheck(event);
+
+    // Registers are updated only if this response contained register values
+    if (not cpuRegisterData.empty())
+        m_pInforRegisters->OnCPURegistersResponse(cpuRegisterData, cpuRegisterInterpreted);
+
+    // Locals: update even when empty so a frame with no locals clears the old list
+    if (isLocalsResponse and m_WatchLocalsandArgs)
+    {
+        m_WatchLocalsandArgs->RemoveChildren();
+
+        std::map<wxString, wxString> currentLocals;
+
+        for (const dap::Variable& v : localVariables)
+        {
+            cb::shared_ptr<dbg_DAP::DAPWatch> w = MakeWatchFromVariable(v.name, v);
+
+            wxString newValue;
+            w->GetValue(newValue);
+
+            auto prev = m_PreviousLocals.find(v.name);
+            const bool changed = (prev != m_PreviousLocals.end()) && (prev->second != newValue);
+            w->MarkAsChanged(changed);
+
+            currentLocals[v.name] = newValue;
+            cbWatch::AddChild(m_WatchLocalsandArgs, w);
+        }
+
+        // preserve the current values as "previous stop" values
+        m_PreviousLocals.swap(currentLocals);
+    }
+
+    UpdateDAPWatches(int(cbDebuggerPlugin::DebugWindows::Watches));
+    DispatchNextCallback();
 }
+// ----------------------------------------------------------------------------
+void DBG_DAP_Watches::OnVariablesCheck(DAPEvent& event)
+// ----------------------------------------------------------------------------
+{
+    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
+            _("Received event"),
+            dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+
+    dap::VariablesResponse* resp =
+        event.GetDapResponse()->As<dap::VariablesResponse>();
+
+    if (resp)
+    {
+        m_stackdapvariables.clear();
+
+        const int requestSeq = resp->request_seq;
+
+        cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch =
+            FindWatchByRequestSequence(requestSeq);
+
+        // Resolve the parent before removing its old children.
+        // This also handles a response containing zero variables.
+        if (pDAPWatch)
+        {
+            pDAPWatch->RemoveChildren();
+            pDAPWatch->SetHasBeenExpanded(true);
+        }
+
+        for (const dap::Variable& var : resp->variables)
+        {
+            // Preserve the original response, including an empty name.
+            m_stackdapvariables.push_back(var);
+
+        #ifdef DAP_DEBUG_ENABLE
+            const wxString button =
+                var.variablesReference > 0 ? "> " : "  ";
+
+            const wxString value =
+                var.value.empty() ? "\"\"" : var.value;
+
+            wxString attributes;
+
+            for (const auto& attrib : var.presentationHint.attributes)
+                attributes += " " + attrib;
+
+            m_pLogger->LogDAPMsgType(
+                __PRETTY_FUNCTION__,
+                __LINE__,
+                wxString::Format(
+                    _("Var: %s  (%d) %s = %s , Type: %s, "
+                      "Hint: kind: %s , attributes %s , visibility: %s "),
+                    button,
+                    var.variablesReference,
+                    var.name,
+                    value,
+                    var.type,
+                    var.presentationHint.kind,
+                    attributes,
+                    var.presentationHint.visibility),
+                dbg_DAP::LogPaneLogger::LineType::UserDisplay);
+        #endif
+
+            if (!pDAPWatch)
+                continue;
+
+            if (pDAPWatch->GetDAPVariableReference() == 0)
+                continue;
+
+            AddWatchChildByRequestSequence(
+                pDAPWatch,
+                requestSeq,
+                var);
+        }//endfor  variables
+    }
+
+//    UpdateDAPWatches(int(cbDebuggerPlugin::DebugWindows::Watches));
+//    DispatchNextCallback();
+}
+
+// ----------------------------------------------------------------------------
+cb::shared_ptr<dbg_DAP::DAPWatch> DBG_DAP_Watches::FindWatchByRequestSequence(
+                            cb::shared_ptr<dbg_DAP::DAPWatch> watch,
+                            int requestSeq)
+// ----------------------------------------------------------------------------
+{
+    if (not watch)
+        return cb::shared_ptr<dbg_DAP::DAPWatch>();
+
+    if (watch->GetDAPChildVariableRequestSequence() == requestSeq)
+        return watch;
+
+    const int childCount = watch->GetChildCount();
+
+    for (int child = 0; child < childCount; ++child)
+    {
+        cb::shared_ptr<dbg_DAP::DAPWatch> childWatch =
+            cb::static_pointer_cast<dbg_DAP::DAPWatch>(
+                watch->GetChild(child));
+
+        cb::shared_ptr<dbg_DAP::DAPWatch> found =
+            FindWatchByRequestSequence(childWatch, requestSeq);
+
+        if (found)
+            return found;
+    }
+
+    return cb::shared_ptr<dbg_DAP::DAPWatch>();
+}
+
+// ----------------------------------------------------------------------------
+cb::shared_ptr<dbg_DAP::DAPWatch> DBG_DAP_Watches::FindWatchByRequestSequence(int requestSeq)
+// ----------------------------------------------------------------------------
+{
+    if (requestSeq <= 0)
+        return cb::shared_ptr<dbg_DAP::DAPWatch>();
+
+    for (auto it = m_DAP_watches.begin(); it != m_DAP_watches.end(); ++it)
+    {
+        cb::shared_ptr<dbg_DAP::DAPWatch> found =
+            FindWatchByRequestSequence(*it, requestSeq);
+
+        if (found)
+            return found;
+    }
+
+    return cb::shared_ptr<dbg_DAP::DAPWatch>();
+}
+
 // ----------------------------------------------------------------------------
 void DBG_DAP_Watches::AppendNullChild(cbWatch::Pointer watch)
 // ----------------------------------------------------------------------------
 {
-    // Add a place holder for children  (ph 25/04/19)
-    // cbWatch::AddChild(watch, cbWatch::Pointer(new Watch(_T("updating..."), watch->ForTooltip(), watch->GetProject())));
-    cb::shared_ptr<dbg_DAP::DAPWatch> childWatch(new dbg_DAP::DAPWatch(m_pProject, m_pLogger, "...", false));
+    if (!watch)
+        return;
+
+    cb::shared_ptr<dbg_DAP::DAPWatch> childWatch(
+        new dbg_DAP::DAPWatch(m_pProject, m_pLogger, "...", false));
+
     childWatch->SetValue(_("Updating..."));
-    //?childWatch->SetDAPVariableReference(var.variablesReference);
-    //?childWatch->SetType(var.type);
-    childWatch->SetHasBeenExpanded(false);
-    //?childWatch->SetRangeArray(0, var.variablesReference);
-    cbWatch::AddChild(childWatch, watch);
+    childWatch->SetHasBeenExpanded(true);
+
+    // Parent first, child second.
+    cbWatch::AddChild(watch, childWatch);
 }
-// ----------------------------------------------------------------------------
-void DBG_DAP_Watches::OnVariablesCheck(DAPEvent &event)
-// ----------------------------------------------------------------------------
-{
 
-    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-    dap::VariablesResponse * resp = event.GetDapResponse()->As<dap::VariablesResponse>();
-
-    if (resp)
-    {
-        for (const dap::Variable& var : resp->variables)
-        {
-            m_stackdapvariables.push_back(var);
-#ifdef DAP_DEBUG_ENABLE
-            wxString button = (var.variablesReference > 0 ? "> " : "  ");
-            wxString value = var.value.empty() ? "\"\"" : var.value;
-            wxString attributes = wxEmptyString;
-
-            for (const auto & attrib : var.presentationHint.attributes)
-            {
-                attributes += " " + attrib;
-            }
-
-            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__,
-                                     __LINE__,
-                                     wxString::Format(_("Var: %s  (%d) %s = %s , Type: %s, Hint: kind: %s , attributes %s , visibility: %s "),
-                                                      button,
-                                                      var.variablesReference,
-                                                      var.name,
-                                                      value,
-                                                      var.type,
-                                                      var.presentationHint.kind,
-                                                      attributes,
-                                                      var.presentationHint.visibility
-                                                     ),
-                                     dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-#endif
-        }
-
-        for (dbg_DAP::DAPWatchesContainer::iterator it = m_DAP_watches.begin(); it != m_DAP_watches.end(); ++it)
-        {
-            wxString symbol = (*it)->GetSymbol();
-
-            for (const dap::Variable & var : resp->variables)
-            {
-                //wxString varname = var.name;
-                if (symbol.IsSameAs(var.name))
-                {
-                    wxString value = var.value.empty() ? "\"\"" : var.value;
-                    (*it)->SetValue(value);
-                    (*it)->SetType(var.type);
-                    (*it)->SetDAPVariableReference(var.variablesReference); // (ph 25/04/19)
-                    (*it)->SetDAPChildVariableRequestSequence(resp->request_seq); // (ph 25/04/19)
-                }
-                //?else // (ph 25/04/19)
-                if (var.variablesReference) //if any children indicated from DAP server? // (ph 25/04/19)
-                {
-                    AddWatchChildByRequestSequence(*it, resp->request_seq, var);
-                }
-            }
-        }
-
-        UpdateDAPWatches(int(cbDebuggerPlugin::DebugWindows::Watches));
-    }
-
-}
-// ----------------------------------------------------------------------------
-void DBG_DAP_Watches::OnVariables(DAPEvent &event)
-// ----------------------------------------------------------------------------
-{
-
-    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, _("Received event"), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-    dap::VariablesResponse *resp = event.GetDapResponse()->As<dap::VariablesResponse>();
-
-    if (resp)
-    {
-        std::map<wxString, wxString> localVariables;
-        std::map<wxString, wxString> cpuRegisterVariables;
-
-        for (const dap::Variable &var : resp->variables)
-        {
-            wxString value = var.value.empty() ? "\"\"" : var.value;
-
-            if (var.name.EndsWith("Registers") || var.presentationHint.kind == "register")
-            {
-                // It's a register
-                m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
-                                         wxString::Format("RequestedGPRegs:%s RequestedFloats:%s", m_RequestedGPRegs ? "True" : "False", m_RequestedFloats ? "True" : "False"));
-
-                wxString button = (var.variablesReference > 0 ? "> " : "  ");
-
-                m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__,
-                                         __LINE__,
-                                         wxString::Format(_("Var: %s  (%d) %s = %s , Type: %s, Hint: kind: %s , attributes %s , visibility: %s "),
-                                                          button,
-                                                          var.variablesReference,
-                                                          var.name,
-                                                          value,
-                                                          var.type,
-                                                          var.presentationHint.kind,
-                                                          wxEmptyString,
-                                                          var.presentationHint.visibility),
-                                         dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-
-////                if (not var.value.IsEmpty())
-////                    registerVariables[var.name] = value;
-
-                if (var.name == "General Purpose Registers")
-                {
-                    // FIXME (ph#): Don't need to do this if Register window not shown
-                    // Request detailed register values for these categories
-                    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("Requesting values for %s with variablesReference %d."), var.name, var.variablesReference), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-                    m_pDAPClient->GetChildrenVariables(var.variablesReference, dap::EvaluateContext::VARIABLES, 0);
-                    m_RequestedGPRegs = true;
-                }
-                else if (var.name == "Floating Point Registers")
-                {
-                    // FIXME (ph#): Don't need to do this if Register window not shown
-                    // Request detailed register values for these categories
-                    m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format(_("Requesting values for %s with variablesReference %d."), var.name, var.variablesReference), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-                    m_pDAPClient->GetChildrenVariables(var.variablesReference, dap::EvaluateContext::VARIABLES, 0);
-                    m_RequestedFloats = true;
-                }
-            }
-            if (m_RequestedGPRegs or m_RequestedFloats)
-            {
-                // It's a register variable but ignore non-valued items
-                if (not var.value.IsEmpty())
-                    cpuRegisterVariables[var.name] = value;
-            }
-            else
-            {
-                // It's a local variable
-                localVariables[var.name] = value;
-            }
-
-////            if (not (m_RequestedGPRegs and m_RequestedFloats))
-////            {
-////                // Push all non-register variables for later use
-////                m_stackdapvariables.push_back(var);
-////                m_stackdapVarReqSeq.push_back(resp->request_seq); // (ph 25/04/12)
-////            }
-
-          #ifdef DAP_DEBUG_ENABLE
-            wxString button = (var.variablesReference > 0 ? "> " : "  ");
-            wxString attributes = wxEmptyString;
-
-            for (const auto &attrib : var.presentationHint.attributes)
-            {
-                attributes += " " + attrib;
-            }
-
-            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__,
-                                     __LINE__,
-                                     wxString::Format(_("Var: %s  (%d) %s = %s , Type: %s, Hint: kind: %s , attributes %s , visibility: %s "),
-                                                      button,
-                                                      var.variablesReference,
-                                                      var.name,
-                                                      value,
-                                                      var.type,
-                                                      var.presentationHint.kind,
-                                                      attributes,
-                                                      var.presentationHint.visibility),
-                                     dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-          #endif // DAP_DEBUG_ENABLE
-        }//end for resp->variables
-
-        // Process local variables and register variables separately
-        for (const auto &localVar : localVariables)
-        {
-            // Handle local variables
-            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format("LocalVar: %s = %s", localVar.first, localVar.second), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-        }
-
-        for (const auto& regVar : cpuRegisterVariables)
-        {
-            // Log register variables
-            m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, wxString::Format("RegVar: %s = %s", regVar.first, regVar.second), dbg_DAP::LogPaneLogger::LineType::UserDisplay);
-        }
-
-        // Process watches
-        if (localVariables.size())
-            OnVariablesCheck(event);
-
-        // Process CPU Registers //(ph 2024/08/10)
-        if (cpuRegisterVariables.size())
-            m_pInforRegisters->OnVarCPURegisters(cpuRegisterVariables);
-
-        // Display watches. disassembly, memory
-//?        UpdateDAPWatches(int(cbDebuggerPlugin::DebugWindows::Watches));
-    } // endif resp
-}
 // ----------------------------------------------------------------------------
 // implement class InfoRegisters : public Action
 // ----------------------------------------------------------------------------
@@ -1162,13 +1770,13 @@ DBG_DAP_InfoRegisters::~DBG_DAP_InfoRegisters()
 }
 
 // ----------------------------------------------------------------------------
-void DBG_DAP_InfoRegisters::OnVarCPURegisters(std::map<wxString,wxString>& registerVariablesMap)
+void DBG_DAP_InfoRegisters::OnCPURegistersResponse(std::map<wxString,wxString>& registerDataMap, std::map<wxString,wxString>& registerInterpretationMap)
 // ----------------------------------------------------------------------------
 {
-    if (registerVariablesMap.size())
+    if (registerDataMap.size())
     {
 
-        if(not registerVariablesMap.size())
+        if(not registerDataMap.size())
             m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__, ("No register-values in the output"));
         else
         {
@@ -1181,14 +1789,14 @@ void DBG_DAP_InfoRegisters::OnVarCPURegisters(std::map<wxString,wxString>& regis
             }
             else    // use generic parser - this may work for other platforms or you may have to write your own
             {
-                int isize = registerVariablesMap.size();
+                int isize = registerDataMap.size();
                 m_pLogger->LogDAPMsgType(__PRETTY_FUNCTION__, __LINE__,
                                  wxString::Format("InfoRegisters size: %d",isize),dbg_DAP::LogPaneLogger::LineType::UserDisplay);
 
                 regNames.Clear();
                 regValues.Clear();
 
-                for (const auto& regItem : registerVariablesMap)
+                for (const auto& regItem : registerDataMap)
                 {
                     wxString regName = regItem.first;
                     wxString value = regItem.second;
@@ -1202,14 +1810,19 @@ void DBG_DAP_InfoRegisters::OnVarCPURegisters(std::map<wxString,wxString>& regis
     if (m_parsed_reg_names && m_parsed_reg_values)
     {
         cbCPURegistersDlg* pDialog = Manager::Get()->GetDebuggerManager()->GetCPURegistersDialog();
-        // Do not clear(). dialog has prevous General registers data from prior OnVariables() event.
-        // Because the stupid DAP does not separate events for vars, then GPRs, then Floats values.
         for ( unsigned ii = 0;  (ii < regNames.GetCount()) and ( ii < regValues.GetCount()); ++ii )
         {
+            // Do not want the titles
+            if (regNames[ii].StartsWith("Floating")) continue;
+            if (regNames[ii].StartsWith("General"))  continue;
+
             unsigned long int addrL;
             wxString addr = regValues[ii];
             addr.ToULong(&addrL, 16);
-            pDialog->SetRegisterValue(regNames[ii], addr, wxEmptyString);
+            // Show DAP response text as an interpretation
+            wxString intrprtn = registerInterpretationMap[regNames[ii]];
+            //-pDialog->SetRegisterValue(regNames[ii], addr, wxEmptyString);
+            pDialog->SetRegisterValue(regNames[ii], addr, intrprtn);
             if (regNames[ii] == "eflags")
             {
                 wxString hexStr = BinStrToHexStr(regValues[ii]);

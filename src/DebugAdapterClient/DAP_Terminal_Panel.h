@@ -3,10 +3,16 @@
 
 // System and library includes
 #include <wx/textctrl.h>
+#include <wx/panel.h>   //Markovic
 
 // CB includes
 
-class DAPTerminalManager : public wxDialog
+//-class DAPTerminalManager : public wxDialog //Markovic
+// A panel (not a top-level dialog) so it can be docked by Code::Blocks' layout
+// manager via cbEVT_ADD_DOCK_WINDOW. As a wxDialog it shows up on macOS as an
+// empty separate window on top of the main window.
+class DAPTerminalManager : public wxPanel
+
 {
     public:
         DAPTerminalManager(wxWindow    *   parent,
@@ -14,7 +20,8 @@ class DAPTerminalManager : public wxDialog
                            const wxString & title = wxEmptyString,
                            const wxPoint & pos    = wxDefaultPosition,
                            const wxSize  & size   = wxDefaultSize,
-                           long            style  = wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER
+                           //-long            style  = wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER //Markovic
+                           long            style  = wxTAB_TRAVERSAL
                           );
         ~DAPTerminalManager();
 

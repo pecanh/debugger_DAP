@@ -192,9 +192,11 @@ void DebuggerConfiguration::SetFlag(eFlags flag, bool value)
     {
         case RunDAPServer:
             m_config.Write("run_DAP_server", value);
+            [[fallthrough]];
 
         case StopOnMain:
             m_config.Write("stop_on_main", value);
+            [[fallthrough]];
 
         case ExceptionCatch:
             m_config.Write("exception_catch", value);
@@ -210,8 +212,7 @@ void DebuggerConfiguration::SetFlag(eFlags flag, bool value)
 
         case PersistDebugElements:
             m_config.Write("persist_debug_elements", value);
-
-
+            [[fallthrough]];
 
         case WatchFuncLocalsArgs:
             m_config.Write("watch_locals_and_args", value);
@@ -419,47 +420,38 @@ DebuggerConfiguration::eDebugTestingOptions DebuggerConfiguration::GetDebugTesti
     return static_cast<eDebugTestingOptions>(m_config.ReadInt("debug_testing", 0));
 }
 
+// ----------------------------------------------------------------------------
 wxString DebuggerConfiguration::GetDisassemblyFlavorCommand()
+// ----------------------------------------------------------------------------
 {
-    int disassembly_flavour = m_config.ReadInt("disassembly_flavor", 0);
-    wxString flavour = "set disassembly-flavor ";
+    // Returns the full debugger command, or an empty string when the debugger's
+    // own default should be left alone ("System default" or an unusable custom value).
+    const int disassembly_flavour = m_config.ReadInt("disassembly_flavor", 0);
 
+    wxString flavor;
     switch (disassembly_flavour)
     {
-        case 1: // AT & T
-        {
-            flavour << "att";
+        case 1: flavor = "att";   break;   // AT&T
+        case 2: flavor = "intel"; break;   // Intel
+        case 3:                            // Custom
+            flavor = m_config.Read("instruction_set", wxEmptyString);
+            flavor.Trim(true).Trim(false);
             break;
-        }
-
-        case 2: // Intel
-        {
-            flavour << "intel";
+        default:                           // 0 = System default: don't override
             break;
-        }
+    }
 
-        case 3: // Custom
-        {
-            wxString instruction_set = m_config.Read("instruction_set", wxEmptyString);
-            flavour << instruction_set;
-            break;
-        }
+    if (flavor.IsEmpty())
+        return wxEmptyString;
 
-        default: // including case 0: // System default
-            if (platform::windows)
-            {
-                flavour << "att";
-            }
-            else
-            {
-                flavour << "intel";
-            }
-    }// switch
-
-    return flavour;
+    const bool isLldb = GetDAP_Executable(true).Lower().Contains("lldb");
+    return (isLldb ? wxString("settings set target.x86-disassembly-flavor ")
+                   : wxString("set disassembly-flavor ")) + flavor;
 }
 
+// ----------------------------------------------------------------------------
 wxString DebuggerConfiguration::GetInitialCommands()
+// ----------------------------------------------------------------------------
 {
     return m_config.Read("init_commands", wxEmptyString);
 }

@@ -69,7 +69,7 @@ public:
     static wxString GetVerbosityAsString(int verbosity);
     static int GetVerbosityAsNumber(const wxString& verbosity);
 
-    inline Log& Append(const std::vector<wxString>& arr, int level)
+    inline Log& Append(const std::vector<wxString>& arr, [[maybe_unused]] int level)
     {
         if(arr.empty()) {
             return *this;

@@ -2088,7 +2088,7 @@ Json DisassembleArguments::To() const
     return json;
 }
 
-void DisassembleArguments::From(const Json & json)
+void DisassembleArguments::From( [[maybe_unused]] const Json & json)
 {
 //    GET_PROP(name, String);
 //    GET_PROP(id, Integer);
@@ -2174,7 +2174,7 @@ Json GotoArguments::To() const
     return json;
 }
 
-void GotoArguments::From(const Json & json)
+void GotoArguments::From( [[maybe_unused]] const Json & json)
 {
 }
 Json GotoRequest::To() const
@@ -2217,7 +2217,7 @@ Json GotoTargetsArguments::To() const
     return json;
 }
 
-void GotoTargetsArguments::From(const Json & json)
+void GotoTargetsArguments::From( [[maybe_unused]] const Json & json)
 {
 }
 Json GotoTargetsRequest::To() const

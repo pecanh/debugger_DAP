@@ -32,7 +32,7 @@ class DBG_DAP_InfoRegisters;
 class DBG_DAP_CallStack; // (ph 25/04/06)
 
 // ----------------------------------------------------------------------------
-class DBG_DAP_Watches
+class DBG_DAP_Watches : wxEvtHandler
 // ----------------------------------------------------------------------------
 {
     public:
@@ -53,15 +53,42 @@ class DBG_DAP_Watches
         void DeleteWatch(cb::shared_ptr<cbWatch> watch);
         bool HasWatch(cb::shared_ptr<cbWatch> watch);
         bool IsMemoryRangeWatch(const cb::shared_ptr<cbWatch> & watch);
-        void ShowWatchProperties(cb::shared_ptr<cbWatch> watch);
+        void ShowWatchProperties(cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack);
         bool SetWatchValue(cb::shared_ptr<cbWatch> watch, const wxString & value);
         void ExpandWatch(cb::shared_ptr<cbWatch> watch);
         void CollapseWatch(cb::shared_ptr<cbWatch> watch);
-        void UpdateWatch(cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack);
-        void EvaluateWatchWithCallback(cb::shared_ptr<dbg_DAP::DAPWatch> real_watch, DBG_DAP_CallStack* pDAPCallStack); // (ph 25/04/06)
-        void EvaluateWatchCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text, cb::shared_ptr<dbg_DAP::DAPWatch> real_watch);                   // (ph 25/04/06)
+        void DoWatches(DBG_DAP_CallStack* pDAPCallStack);
+        void RefreshUserWatches(DBG_DAP_CallStack* pDAPCallStack); // (ph 26/12/23)
 
-        void DoWatches();
+        bool UpdateSymbolWatch(cb_unused cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack, wxRect rect); // (ph 26/10/05)
+        void EvaluateSymbolWatchWithCallback(cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch,
+                                        DBG_DAP_CallStack* pDAPCallStack, wxRect rect); // (ph 25/04/06)
+        void EvaluateSymbolWatchCallback(bool success, const wxString& result, // (ph 26/10/05)
+                        const wxString& type, int variablesReference,
+                        const wxString& text, cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch,
+                        wxRect rect);
+
+        bool InitializeTooltipWatch(cb::shared_ptr<cbWatch> watch, DBG_DAP_CallStack* pDAPCallStack, wxRect rect);
+        void OnInitTooltipWatchDone(wxCommandEvent& dapEvent);
+        void OnUpdateSymbolEvaluateDone(wxCommandEvent& dapEvent);  // (ph 26/10/05)
+        void OnUpdateSymbolWatchDone(wxCommandEvent& dapEvent);     // (ph 26/10/05)
+
+        void EvaluateTooltipWatchWithCallback(cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch, DBG_DAP_CallStack* pDAPCallStack, wxRect rect); // (ph 25/04/06)
+        void EvaluateTooltipWatchCallback(bool success, const wxString& result, const wxString& type, int variablesReference, const wxString& text, cb::shared_ptr<dbg_DAP::DAPWatch> pDAPWatch, wxRect rect);                   // (ph 25/04/06)
+        void DispatchNextCallback();
+        void SetDAPCallStack(DBG_DAP_CallStack* pCallStack)
+            { m_pDAPCallstack = pCallStack;}
+
+        int  GetChildrenVariablesReqSeq(int variablesReference)
+            {
+            // This will clobber the current variables cashe with the child data
+                int request_seq = m_pDAPClient->GetChildrenVariables(
+                    variablesReference,
+                    dap::EvaluateContext::VARIABLES,
+                    0);
+                return request_seq;
+            }
+        int GetCountOfVariables() {return m_stackdapvariables.size();}
 
         DBG_DAP_InfoRegisters* GetInfoRegisters() { return m_pInforRegisters; } //(ph 2024/08/13)
 
@@ -92,6 +119,7 @@ class DBG_DAP_Watches
         void OnProjectOpened(CodeBlocksEvent & event);
         void CleanupWhenProjectClosed(cbProject * project);
 
+        void DAPDebuggerResetData(dbg_DAP::ResetDataType bClearAllData);
         bool SaveStateToFile(cbProject * prj);
         bool LoadStateFromFile(cbProject * prj);
 
@@ -104,21 +132,37 @@ class DBG_DAP_Watches
 
         bool m_RequestedGPRegs = false;
         bool m_RequestedFloats = false;
-
-
+        int  m_RegistersRequestSeq = 0;
+        int  m_LocalsRequestSeq = 0;
+        std::set<int> m_RegisterRequestSeqs;       // requests that fetched register children
 
     private:
+
         cbDebuggerPlugin * m_plugin;
         cbProject * m_pProject;
         dbg_DAP::LogPaneLogger * m_pLogger;
         dap::Client * m_pDAPClient;
         DBG_DAP_InfoRegisters* m_pInforRegisters = nullptr; //(ph 2024/08/13)
+        DBG_DAP_CallStack* m_pDAPCallstack =  nullptr;
 
         // misc
-        void DAPDebuggerResetData(dbg_DAP::ResetDataType bClearAllData);
         void OnProcessBreakpointData(const wxString & brkDescription);
         bool AddWatchChildByRequestSequence(cb::shared_ptr<dbg_DAP::DAPWatch> Watch, int requestSeq, const dap::Variable & var);
         void AppendNullChild(cbWatch::Pointer watch);
+        cb::shared_ptr<dbg_DAP::DAPWatch> MakeWatchFromVariable(
+                        const wxString& displayName, const dap::Variable& var); // (ph 26/12/21)
+
+        // (ph 26/09/26) begin
+        cb::shared_ptr<dbg_DAP::DAPWatch>
+        FindWatchByRequestSequence(cb::shared_ptr<dbg_DAP::DAPWatch> watch,
+                                   int requestSeq);
+
+        cb::shared_ptr<dbg_DAP::DAPWatch>
+        FindWatchByRequestSequence(int requestSeq);
+
+        bool IsNullChild(const cb::shared_ptr<cbWatch>& watch) const;
+        // (ph 26/09/26) end
+
 
         // Watches
         dbg_DAP::DAPWatchesContainer m_DAP_watches;
@@ -126,7 +170,31 @@ class DBG_DAP_Watches
         cb::shared_ptr<dbg_DAP::DAPWatch> m_WatchLocalsandArgs;
         std::vector<dap::Variable> m_stackdapvariables;
         //-std::vector<int> m_stackdapVarReqSeq;
+        cb::shared_ptr<dbg_DAP::DAPWatch> m_pValueToolTipWatch = nullptr;
+        cb::shared_ptr<dbg_DAP::DAPWatch> m_pValueSymbolWatch = nullptr;
 
+        std::map<wxString, wxString> m_PreviousLocals;   // values from the prev stop
+
+        // Callback queue of __func__ names used as event receiver IDs
+        #define GET_WATCHES_FUNCTION_ID(method) \
+            wxString::FromUTF8(#method)
+        void PushCallback(const wxString& callbackId)
+        {
+            m_CallbackIds.push_back(callbackId);
+        }
+        std::deque<wxString> m_CallbackIds;
+
+        // **Debugging** enable a breakpoint or not
+        // Set this code where you want the breakpoint trap
+        //  and set a breakpoint on the "nop" statement.
+        // Alternative, change the nop to asm("int3; nop");
+        //     if (trap)  {
+        //        asm("nop"); /**Debugging**/
+        //        SetTrapFlag(false);
+        //      }
+
+        bool trap = false;
+        void SetTrapFlag(bool tf){trap = tf;}
 };
 // ----------------------------------------------------------------------------
 class DBG_DAP_InfoRegisters // Registers stowage //(ph 2024/08/10)
@@ -139,7 +207,7 @@ class DBG_DAP_InfoRegisters // Registers stowage //(ph 2024/08/10)
         // only tested on mingw/pc/win env
         DBG_DAP_InfoRegisters(cbDebuggerPlugin* pPlugin, dbg_DAP::LogPaneLogger* logger, wxString disassemblyFlavor = wxEmptyString);
         virtual ~DBG_DAP_InfoRegisters();
-        virtual void OnVarCPURegisters(std::map<wxString, wxString>& registerVariablesMAP);
+        virtual void OnCPURegistersResponse(std::map<wxString, wxString>& registerData, std::map<wxString, wxString>& registerInterpretation);
         wxString BinStrToHexStr(const wxString &binaryStr);
         size_t GetRegistersCount(){return regNames.size();} //(ph 2024/08/30)
 
